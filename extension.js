@@ -53,7 +53,7 @@ function activate(context) {
   updateStatusBar();
 
   const pollTimer = setInterval(() => {
-    if (statusBarEnabled() || (provider.view && provider.view.visible)) refreshUsage();
+    if (statusBarEnabled() || (provider.view && provider.view.visible) || MissionControl.visible()) refreshUsage();
   }, POLL_MS);
   // Unconditional, unlike the usage poll: the whole point is to warn someone who
   // does not have the panel open. src/status.js caches for five minutes and backs
@@ -69,7 +69,7 @@ function activate(context) {
     if (liveTimer) clearInterval(liveTimer);
     const secs = Math.min(60, Math.max(1, Number(cfg('live.refreshSeconds', 4)) || 4));
     liveTimer = setInterval(() => {
-      if (statusBarEnabled() || (provider.view && provider.view.visible)) refreshLive();
+      if (statusBarEnabled() || (provider.view && provider.view.visible) || MissionControl.visible()) refreshLive();
     }, secs * 1000);
   };
   startLiveTimer();
@@ -162,6 +162,7 @@ function activate(context) {
     vscode.commands.registerCommand('claudeControl.openStatusPage', () =>
       vscode.env.openExternal(vscode.Uri.parse(claude.status.PAGE))
     ),
+    vscode.commands.registerCommand('claudeControl.missionControl', () => MissionControl.open(context, provider)),
     vscode.commands.registerCommand('claudeControl.metrics', async () => {
       await vscode.commands.executeCommand('claudeControlView.focus');
       provider.showTab('metrics');
@@ -340,7 +341,7 @@ let quotaWarned = { five: null, week: null };
 let currentProvider = null;
 let lastUsage = undefined; // undefined = loading, null = unavailable, {} = data
 let lastState = '';
-let lastLive = { groups: [], sessions: [], total: 0, hidden: 0, waiting: 0, agents: 0 };
+let lastLive = { groups: [], sessions: [], total: 0, hidden: 0, waiting: 0, agents: 0, jobs: [], blocked: 0 };
 // Sessions we have already alerted about, so a session sitting on a question
 // doesn't re-notify every 4 seconds. Cleared when it stops waiting.
 const notifiedWaiting = new Set();
@@ -480,12 +481,13 @@ function updateStatusBar() {
 function updateSessionStatusItems() {
   const live = lastLive || { sessions: [], total: 0, hidden: 0, waiting: 0, agents: 0 };
 
-  if (statusBarShow('showSessions', true) && live.total) {
+  const needYou = (live.waiting || 0) + (live.blocked || 0);
+  if (statusBarShow('showSessions', true) && (live.total || live.blocked)) {
     const bits = [`$(pulse) ${live.total}`];
     if (live.agents) bits.push(`$(type-hierarchy) ${live.agents}`);
-    if (live.waiting) bits.push(`$(bell-dot) ${live.waiting}`);
+    if (needYou) bits.push(`$(bell-dot) ${needYou}`);
     statusBarSessions.text = bits.join(' ');
-    statusBarSessions.backgroundColor = live.waiting
+    statusBarSessions.backgroundColor = needYou
       ? new vscode.ThemeColor('statusBarItem.warningBackground')
       : undefined;
     const md = new vscode.MarkdownString();
@@ -494,7 +496,10 @@ function updateSessionStatusItems() {
       const state = s.waiting ? `⧗ ${t('status.waiting')}` : t('status.' + s.status);
       md.appendMarkdown(`- ${s.project} · **${s.title || s.name || s.sessionId.slice(0, 8)}** — ${state}\n`);
     }
-    if (live.waiting) md.appendMarkdown(`\n${t('live.waitingBanner', live.waiting)}`);
+    for (const j of (live.jobs || []).filter((x) => x.blocked).slice(0, 4)) {
+      md.appendMarkdown(`- ${j.project} · **${j.name}** — ⧗ ${t('job.state.blocked')}\n`);
+    }
+    if (needYou) md.appendMarkdown(`\n${t('live.waitingBanner', needYou)}`);
     statusBarSessions.tooltip = md;
     statusBarSessions.show();
   } else {
@@ -591,6 +596,35 @@ function collectLive() {
     isWorkspace: g.isWorkspace,
     sessions: g.sessions.slice().sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt),
   }));
+  // Background sessions (`claude --bg`). One that is also live in the registry
+  // is that very session: its job record rides on the card — and a blocked job
+  // is a session waiting on you even when its transcript says nothing yet.
+  // The rest are listed on their own, under the same project scope.
+  const bySid = new Map(list.map((s) => [s.sessionId, s]));
+  let regroup = false;
+  const jobs = [];
+  let jobsHidden = 0;
+  for (const j of claude.jobs.listJobs()) {
+    const s = j.sessionId && bySid.get(j.sessionId);
+    if (s) {
+      s.job = { short: j.short, state: j.state, detail: j.detail, needs: j.needs, suggestedReply: j.suggestedReply };
+      if (j.blocked && !s.waiting) {
+        s.waiting = true;
+        s.status = 'waiting';
+        s.question = s.question || j.needs || j.detail;
+        regroup = true;
+      }
+      continue;
+    }
+    if (onlyProject && j.cwd && !inScope.has(claude.worktree.realDir(j.cwd))) {
+      jobsHidden++;
+      continue;
+    }
+    jobs.push(j);
+  }
+  if (regroup) {
+    for (const g of groups) g.sessions.sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
+  }
   return {
     groups,
     sessions: list,
@@ -598,6 +632,9 @@ function collectLive() {
     hidden,
     waiting: list.filter((s) => s.waiting).length,
     agents: list.reduce((n, s) => n + claude.runningAgents(s.agents), 0),
+    jobs,
+    jobsHidden,
+    blocked: jobs.filter((j) => j.blocked).length,
   };
 }
 
@@ -619,6 +656,25 @@ function alertWaiting(live) {
       )
       .then((pick) => {
         if (pick === t('btn.reveal')) vscode.commands.executeCommand('claudeControl.showLive');
+      });
+  }
+  // A background session that stopped to ask: nobody is looking at it by
+  // definition, so this is the alert that matters most.
+  for (const j of live.jobs || []) {
+    if (!j.blocked) continue;
+    const key = 'job:' + j.short;
+    waitingNow.add(key);
+    if (notifiedWaiting.has(key)) continue;
+    notifiedWaiting.add(key);
+    vscode.window
+      .showWarningMessage(
+        t('notify.jobBlocked', j.project || j.short, j.name) + (j.needs ? ` — ${j.needs.slice(0, 160)}` : ''),
+        t('btn.attach'),
+        t('btn.reveal')
+      )
+      .then((pick) => {
+        if (pick === t('btn.attach') && currentProvider) currentProvider.onMessage({ type: 'jobAction', verb: 'attach', short: j.short });
+        else if (pick === t('btn.reveal')) vscode.commands.executeCommand('claudeControl.showLive');
       });
   }
   // A session that answered its question becomes eligible to alert again.
@@ -652,10 +708,11 @@ function refreshLive() {
   try {
     lastLive = collectLive();
   } catch (e) {
-    lastLive = { groups: [], sessions: [], total: 0, hidden: 0, waiting: 0, agents: 0 };
+    lastLive = { groups: [], sessions: [], total: 0, hidden: 0, waiting: 0, agents: 0, jobs: [], blocked: 0 };
   }
   alertWaiting(lastLive);
   if (currentProvider) currentProvider.pushUsage();
+  MissionControl.push();
   try {
     updateStatusBar();
   } catch (e) {
@@ -1493,6 +1550,70 @@ class ControlViewProvider {
         break;
       }
 
+      // ---- background sessions (claude --bg) --------------------------------
+      // The id is re-checked against what is on disk: the webview names a job,
+      // but the directory it runs in comes from the job's own state file.
+      case 'jobAction': {
+        const verb = String(msg.verb || '');
+        const job = claude.jobs.listJobs().find((j) => j.short === String(msg.short || ''));
+        if (!job) {
+          vscode.window.showInformationMessage(t('msg.jobGone'));
+          refreshLive();
+          break;
+        }
+        const cmd = claude.jobs.jobCommand(verb, job.short);
+        if (verb === 'stop' || verb === 'rm') {
+          const go = t(verb === 'stop' ? 'btn.stop' : 'btn.remove');
+          const ok = await vscode.window.showWarningMessage(
+            t(verb === 'stop' ? 'prompt.stopJob' : 'prompt.rmJob', job.name),
+            { modal: true, detail: t(verb === 'stop' ? 'prompt.stopJob.detail' : 'prompt.rmJob.detail') },
+            go
+          );
+          if (ok !== go) break;
+        }
+        const open = verb === 'attach' && this.terminals.get('job:' + job.short);
+        if (open && open.exitStatus === undefined) {
+          open.show();
+          break;
+        }
+        const cwd = job.cwd && claude.dirExists(job.cwd) ? job.cwd : undefined;
+        const term = this.runInTerminal(t('term.job', verb), cmd, cwd);
+        if (verb === 'attach') this.terminals.set('job:' + job.short, term);
+        if (verb !== 'attach' && verb !== 'logs') setTimeout(() => refreshLive(), 1500);
+        break;
+      }
+      case 'jobMenu': {
+        const job = claude.jobs.listJobs().find((j) => j.short === String(msg.short || ''));
+        if (!job) {
+          vscode.window.showInformationMessage(t('msg.jobGone'));
+          refreshLive();
+          break;
+        }
+        const items = [
+          { label: '$(terminal) ' + t('act.attach'), _v: 'attach' },
+          { label: '$(output) ' + t('act.jobLogs'), _v: 'logs' },
+        ];
+        if (job.suggestedReply) items.push({ label: '$(clippy) ' + t('act.copyReply'), detail: job.suggestedReply, _v: 'reply' });
+        items.push({ label: '$(clippy) ' + t('act.copyId'), _v: 'copyId' });
+        if (job.done) {
+          items.push({ label: '$(debug-restart) ' + t('act.respawn'), _v: 'respawn' });
+          items.push({ label: '$(trash) ' + t('act.removeJob'), _v: 'rm' });
+        } else {
+          items.push({ label: '$(stop-circle) ' + t('act.stopSession'), _v: 'stop' });
+        }
+        const pick = await vscode.window.showQuickPick(items, { placeHolder: job.name });
+        if (!pick) break;
+        if (pick._v === 'reply' || pick._v === 'copyId') {
+          await vscode.env.clipboard.writeText(pick._v === 'reply' ? job.suggestedReply : job.short);
+          vscode.window.showInformationMessage(t('msg.copied'));
+          break;
+        }
+        return this.handle({ ...msg, type: 'jobAction', verb: pick._v, short: job.short });
+      }
+
+      case 'openMissionControl':
+        return vscode.commands.executeCommand('claudeControl.missionControl');
+
       case 'openStatusPage':
         return vscode.commands.executeCommand('claudeControl.openStatusPage');
 
@@ -1710,6 +1831,111 @@ ${scripts}
 </html>`;
   }
 }
+
+// ---- Mission Control ----------------------------------------------------------
+// The same live data as the sidebar, drawn as a 3D scene in an editor tab: one
+// glowing core per session, its subagents in orbit, background sessions on an
+// outer ring. It owns no state of its own — refreshLive() pushes the scene each
+// tick, and every action it offers is forwarded to the sidebar's handler, which
+// already validates what it is given.
+const MissionControl = {
+  panel: null,
+  provider: null,
+  ready: false,
+
+  open(context, provider) {
+    this.provider = provider;
+    if (this.panel) {
+      this.panel.reveal(undefined, false);
+      this.push();
+      return;
+    }
+    const media = vscode.Uri.joinPath(context.extensionUri, 'media');
+    const panel = vscode.window.createWebviewPanel(
+      'claudeControl.missionControl',
+      t('mc.title'),
+      { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
+      { enableScripts: true, localResourceRoots: [media] }
+    );
+    this.panel = panel;
+    this.ready = false;
+    panel.iconPath = vscode.Uri.joinPath(media, 'icon.svg');
+    panel.webview.html = this.html(context, panel.webview);
+    panel.webview.onDidReceiveMessage((m) => this.onMessage(m));
+    panel.onDidChangeViewState(() => {
+      if (panel.visible) this.push();
+    });
+    panel.onDidDispose(() => {
+      this.panel = null;
+      this.ready = false;
+    });
+    // The live poll only runs while something is watching; a freshly opened tab
+    // should not wait a whole tick for its first frame.
+    refreshLive();
+  },
+
+  visible() {
+    return !!(this.panel && this.panel.visible);
+  },
+
+  push() {
+    if (!this.panel || !this.ready || !this.panel.visible) return;
+    let scene;
+    try {
+      scene = claude.scene.build(lastLive, lastUsage, currentBurn(claude.readUsageHistory()), Date.now());
+    } catch (e) {
+      return;
+    }
+    this.panel.webview.postMessage({ type: 'scene', scene });
+  },
+
+  async onMessage(m) {
+    if (!m || typeof m !== 'object') return;
+    if (m.type === 'ready') {
+      this.ready = true;
+      this.panel.webview.postMessage({
+        type: 'init',
+        i18n: i18n.bundle(),
+        reducedMotion: cfg('missionControl.reducedMotion', false),
+        quality: cfg('missionControl.quality', 'high'),
+      });
+      this.push();
+      return;
+    }
+    if (m.type === 'refresh') return refreshLive();
+    if (m.type === 'openSidebar') return vscode.commands.executeCommand('claudeControl.showLive');
+    if (m.type !== 'act' || !claude.scene.ACTIONS.has(String(m.act || ''))) return;
+    if (!this.provider) return;
+    const params = m.params && typeof m.params === 'object' ? m.params : {};
+    // Spread first, so nothing in params can choose a different handler.
+    await this.provider.onMessage({ ...params, type: String(m.act) });
+  },
+
+  html(context, webview) {
+    const uri = (f) => webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'media', f));
+    const nonce = crypto.randomBytes(16).toString('base64');
+    const csp =
+      `default-src 'none'; img-src ${webview.cspSource} data: blob:; ` +
+      `style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource}; ` +
+      `script-src 'nonce-${nonce}';`;
+    const scripts = ['vendor/three.min.js', 'mission-layout.js', 'mission.js']
+      .map((f) => `  <script nonce="${nonce}" src="${uri(f)}"></script>`)
+      .join('\n');
+    return `<!DOCTYPE html>
+<html lang="${i18n.lang()}">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="${csp}" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link href="${uri('mission.css')}" rel="stylesheet" />
+</head>
+<body>
+  <div id="mc"><canvas id="scene"></canvas><div id="labels"></div><div id="hud"></div></div>
+${scripts}
+</body>
+</html>`;
+  },
+};
 
 function deactivate() {}
 

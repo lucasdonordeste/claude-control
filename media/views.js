@@ -390,6 +390,64 @@
     return h + `</div>`;
   }
 
+  // A background session (`claude --bg`). Smaller than a live card: there is no
+  // transcript tail to read here, only what the daemon reports — its state, the
+  // line it wrote about what it is doing, and when blocked, what it needs.
+  const JOB_TONE = { blocked: 'waiting', working: 'busy' };
+  function jobCard(j) {
+    const tone = j.done ? 'idle' : JOB_TONE[j.state] || 'busy';
+    const label = tr('job.state.' + j.state);
+    let h = `<div class="card card-${tone} card-job" data-job="${esc(j.short)}">`;
+    h += `<div class="card-h"><span class="statled s-${tone}" title="${esc(label)}"></span>`;
+    h += `<div class="card-t"><div class="t1">${esc(j.name)}</div><div class="t2">`;
+    h += U.badge('bg', 'remote');
+    h += U.badge(label === 'job.state.' + j.state ? j.state : label, j.blocked ? 'warn' : '');
+    if (j.project) h += `<span class="t2i">${I.folder}${esc(j.project)}</span>`;
+    if (j.updatedAt) h += `<span class="t2i last">${I.live}${esc(ago(j.updatedAt))}</span>`;
+    if (j.tokens) h += `<span class="t2i">${esc(kfmt(j.tokens))} tok</span>`;
+    h += `</div></div></div>`;
+    if (j.blocked) {
+      h +=
+        `<div class="asking"><span class="ask-ic">${I.alert}</span><div><b>${esc(tr('live.waitingYou'))}</b>` +
+        `<div class="ask-q">${esc(j.needs || j.detail)}</div>` +
+        (j.suggestedReply
+          ? `<div class="ask-r"><span>${esc(tr('live.suggested'))}</span>${esc(j.suggestedReply)}</div>`
+          : '') +
+        `</div></div>`;
+    } else if (j.detail) {
+      h += `<div class="job-d">${esc(j.detail)}</div>`;
+    }
+    h += `<div class="card-a">`;
+    h += U.btn(tr('act.attach'), I.play, 'jobAction', { verb: 'attach', short: j.short });
+    h += U.btn(tr('act.jobLogs'), I.doc, 'jobAction', { verb: 'logs', short: j.short });
+    h += U.btn('', I.dots, 'jobMenu', { short: j.short });
+    h += `</div></div>`;
+    return h;
+  }
+
+  function jobsBlock(all) {
+    const jobs = all.jobs || [];
+    if (!jobs.length) return '';
+    const blocked = jobs.filter((j) => j.blocked).length;
+    let h =
+      `<div class="scope sub" title="${esc(tr('live.bgHint'))}"><span class="dot ${blocked ? '' : 'dot-idle'}"></span>${esc(tr('live.background'))}` +
+      `<span class="path">${esc(blocked ? tr('live.bgCount', jobs.length, blocked) : String(jobs.length))}</span></div>`;
+    return h + jobs.map(jobCard).join('');
+  }
+
+  // The way into the 3D view: one wide control at the top of Live, carrying the
+  // same three numbers the scene opens on.
+  function missionLaunch(all) {
+    const need = (all.waiting || 0) + (all.blocked || 0);
+    return (
+      `<button class="mclaunch" data-act="openMissionControl" title="${esc(tr('mc.open'))}">` +
+      `<span class="orb"></span><span class="mcl"><b>${esc(tr('mc.title'))}</b>` +
+      `<span>${esc(tr('live.summary', all.total || 0, all.agents || 0))}` +
+      (need ? ` · <em>${esc(String(need))} ${esc(tr('mc.needYou'))}</em>` : '') +
+      `</span></span><span class="mcgo">3D ${I.chevron}</span></button>`
+    );
+  }
+
   function buildLive(st) {
     const all = st.live || { groups: [], total: 0, waiting: 0, agents: 0 };
     let h = '';
@@ -399,6 +457,7 @@
       esc(tr('live.summary', all.total, all.agents)) +
       `</span>`;
     h += `<div class="scope"><span class="dot ${all.total ? '' : 'dot-idle'}"></span>${esc(tr('scope.live'))}${summary}</div>`;
+    h += missionLaunch(all);
 
     if (!all.total) {
       // With the scope on and sessions running elsewhere, "nothing is running"
@@ -407,12 +466,13 @@
       // when it is curled up asleep, and returning early here would have made
       // that — its most common state — the one you could never see.
       if (all.hidden) {
-        return h + scopeBar(st, all.hidden) + `<div class="empty">${esc(tr('live.noneHere'))}</div>`;
+        return h + scopeBar(st, all.hidden) + `<div class="empty">${esc(tr('live.noneHere'))}</div>` + jobsBlock(all);
       }
       return (
         h +
         `<div class="empty">${esc(tr('live.none'))}</div>` +
-        `<div class="hintbox">${esc(tr('live.noneHint'))}</div>`
+        `<div class="hintbox">${esc(tr('live.noneHint'))}</div>` +
+        jobsBlock(all)
       );
     }
 
@@ -431,7 +491,7 @@
         `</div>`;
       h += g.sessions.map((s) => sessionCard(st, s)).join('');
     }
-    return h;
+    return h + jobsBlock(all);
   }
 
   // Pure: what the pet is doing, from what the sessions are doing. Order is a

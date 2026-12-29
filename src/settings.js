@@ -5,7 +5,21 @@ const os = require('os');
 const path = require('path');
 
 const HOME = os.homedir();
-const CLAUDE_DIR = path.join(HOME, '.claude');
+// Claude Code moves its whole config — settings, sessions, transcripts and the
+// .claude.json beside them — to CLAUDE_CONFIG_DIR when that is set (and since
+// 2.1.347 stops reading ~/.claude at all). A leading `~` is expanded the way a
+// shell would have, since an editor launched from the dock never saw one.
+function configDir(env) {
+  const raw = String((env && env.CLAUDE_CONFIG_DIR) || '').trim();
+  if (!raw) return path.join(HOME, '.claude');
+  if (raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\')) return path.join(HOME, raw.slice(1));
+  return path.resolve(raw);
+}
+const CLAUDE_DIR = configDir(process.env);
+// Outside CLAUDE_CONFIG_DIR the state file sits in $HOME, not inside ~/.claude.
+const CLAUDE_JSON = process.env.CLAUDE_CONFIG_DIR
+  ? path.join(CLAUDE_DIR, '.claude.json')
+  : path.join(HOME, '.claude.json');
 const SETTINGS_PATH = path.join(CLAUDE_DIR, 'settings.json');
 const HOOKS_DIR = path.join(CLAUDE_DIR, 'hooks');
 
@@ -137,6 +151,8 @@ function hooksReady() {
 module.exports = {
   HOME,
   CLAUDE_DIR,
+  CLAUDE_JSON,
+  configDir,
   SETTINGS_PATH,
   HOOKS_DIR,
   isSafeKey,

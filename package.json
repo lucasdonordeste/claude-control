@@ -1,8 +1,8 @@
 {
   "name": "claude-control",
   "displayName": "Claude Control",
-  "description": "Control panel for Claude Code in your sidebar — watch every live session and its subagent tree, get told when one needs you, diagnose broken hooks and exposed secrets, see token & cache analytics, and edit models, permissions, MCP servers, skills and hooks without touching JSON. No telemetry.",
-  "version": "1.10.0",
+  "description": "Control panel for Claude Code — a 3D Mission Control of every live session, its subagents and your background agents; get told when one needs you, diagnose broken hooks and exposed secrets, see token & cache analytics, and edit models, permissions, MCP servers, skills and hooks without touching JSON. No telemetry.",
+  "version": "1.11.0",
   "publisher": "lucasdonordeste",
   "author": {
     "name": "Lucas do Nordeste"
@@ -35,7 +35,9 @@
     "skills",
     "plugins",
     "sidebar",
-    "control panel"
+    "control panel",
+    "background agents",
+    "mission control"
   ],
   "galleryBanner": {
     "color": "#1d1a18",
@@ -51,13 +53,16 @@
     "package": "vsce package -o claude-control.vsix",
     "publish:ovsx": "ovsx publish claude-control.vsix -p $OVSX_PAT",
     "publish:vsce": "vsce publish --packagePath claude-control.vsix -p $VSCE_PAT",
-    "vscode:prepublish": "npm run lint && npm test"
+    "vscode:prepublish": "npm run lint && npm test",
+    "vendor:three": "esbuild scripts/three-entry.js --bundle --minify --format=iife --global-name=THREE --legal-comments=eof --outfile=media/vendor/three.min.js"
   },
   "devDependencies": {
     "@eslint/js": "^9.15.0",
     "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.28.2",
     "eslint": "^9.15.0",
-    "ovsx": "^0.10.0"
+    "ovsx": "^0.10.0",
+    "three": "^0.188.0"
   },
   "contributes": {
     "viewsContainers": {
@@ -79,6 +84,12 @@
       ]
     },
     "commands": [
+      {
+        "command": "claudeControl.missionControl",
+        "title": "%command.missionControl.title%",
+        "category": "Claude Control",
+        "icon": "$(rocket)"
+      },
       {
         "command": "claudeControl.refresh",
         "title": "%command.refresh.title%",
@@ -118,6 +129,11 @@
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "claudeControl.missionControl",
+          "when": "view == claudeControlView",
+          "group": "navigation@0"
+        },
         {
           "command": "claudeControl.refresh",
           "when": "view == claudeControlView",
@@ -281,6 +297,24 @@
           "default": [],
           "scope": "machine",
           "description": "%config.doctor.ignore%"
+        },
+        "claudeControl.missionControl.quality": {
+          "type": "string",
+          "enum": [
+            "high",
+            "low"
+          ],
+          "default": "high",
+          "enumDescriptions": [
+            "%config.mc.quality.high%",
+            "%config.mc.quality.low%"
+          ],
+          "description": "%config.mc.quality%"
+        },
+        "claudeControl.missionControl.reducedMotion": {
+          "type": "boolean",
+          "default": false,
+          "description": "%config.mc.reducedMotion%"
         }
       }
     }

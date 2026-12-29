@@ -4,8 +4,8 @@
 const fs = require('fs');
 const path = require('path');
 const {
-  HOME,
   CLAUDE_DIR,
+  CLAUDE_JSON,
   HOOKS_DIR,
   SETTINGS_PATH,
   isSafeKey,
@@ -51,7 +51,7 @@ function listMcp() {
   for (const n of Object.keys(readSettingsSafe().mcpServers || {})) {
     names.set(n, SETTINGS_PATH);
   }
-  const dotJson = path.join(HOME, '.claude.json');
+  const dotJson = CLAUDE_JSON;
   try {
     const j = JSON.parse(fs.readFileSync(dotJson, 'utf8'));
     for (const n of Object.keys((j && j.mcpServers) || {})) {

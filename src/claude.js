@@ -16,6 +16,8 @@ const history = require('./history');
 const status = require('./status');
 const gitdiff = require('./gitdiff');
 const worktree = require('./worktree');
+const jobs = require('./jobs');
+const scene = require('./scene');
 
 module.exports = {
   // settings + fs helpers
@@ -68,6 +70,9 @@ module.exports = {
   status,
   gitdiff,
   worktree,
+  // background sessions (claude --bg) and the Mission Control scene graph
+  jobs,
+  scene,
   agentTree: agents.listAgents,
   runningAgents: agents.runningCount,
 };

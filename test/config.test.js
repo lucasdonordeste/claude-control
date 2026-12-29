@@ -188,3 +188,13 @@ test('ruleCatalog: rules already in a bucket are marked, not hidden', () => {
   assert.equal(cat.find((r) => r.rule === 'Bash(git push:*)').taken, true);
   assert.equal(cat.find((r) => r.rule === 'Write').taken, false);
 });
+
+test('configDir follows CLAUDE_CONFIG_DIR, expanding a leading ~', () => {
+  const os = require('os');
+  const path = require('path');
+  const { configDir } = require('../src/settings');
+  assert.equal(configDir({}), path.join(os.homedir(), '.claude'));
+  assert.equal(configDir({ CLAUDE_CONFIG_DIR: '  ' }), path.join(os.homedir(), '.claude'));
+  assert.equal(configDir({ CLAUDE_CONFIG_DIR: '~/alt-claude' }), path.join(os.homedir(), 'alt-claude'));
+  assert.equal(configDir({ CLAUDE_CONFIG_DIR: '/opt/claude' }), path.resolve('/opt/claude'));
+});

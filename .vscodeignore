@@ -24,3 +24,5 @@ publish-ovsx.sh
 package-lock.json
 CONTRIBUTING.md
 SECURITY.md
+scripts/**
+media/mission.png

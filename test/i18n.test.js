@@ -18,14 +18,14 @@ const i18n = require('../src/i18n');
 const en = i18n.bundle(); // language 'en' -> the base dictionary
 
 const ROOT = path.join(__dirname, '..');
-const SOURCES = ['extension.js', 'media/views.js', 'media/ui.js', 'media/main.js'];
+const SOURCES = ['extension.js', 'media/views.js', 'media/ui.js', 'media/main.js', 'media/mission.js'];
 
 // Keys built at runtime as `prefix + value`. Their suffixes come from fixed
 // vocabularies elsewhere in the codebase, so a static scan cannot see them.
 const DYNAMIC_PREFIXES = [
   'activity.', 'status.', 'mcp.', 'hooktpl.', 'effort.', 'permmode.',
   'perm.', 'noun.', 'color.', 'doc.', 'tab.', 'time.',
-  'permcat.', 'permgroup.', 'status.level.', 'pet.', 'beh.', 'envcat.',
+  'permcat.', 'permgroup.', 'status.level.', 'pet.', 'beh.', 'envcat.', 'job.state.',
 ];
 
 // Keys reach `tr()` through ternaries as often as directly (`tr(x ? 'a' : 'b')`),

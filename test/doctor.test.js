@@ -155,3 +155,21 @@ test('run: an unknown id in the ignore list changes nothing', () => {
   assert.equal(after.findings.length, all.findings.length);
   assert.equal(after.dismissed, 0);
 });
+
+test('memoryFinding: flags MEMORY.md past 200 lines or 25 KB, not before', () => {
+  const doctor = require('../src/doctor');
+  assert.equal(doctor.memoryFinding('/m/MEMORY.md', 'a\n'.repeat(150), 'p'), null);
+  const long = doctor.memoryFinding('/m/MEMORY.md', 'a\n'.repeat(250), 'p');
+  assert.equal(long.key, 'doc.memoryBig');
+  assert.equal(long.fix.path, '/m/MEMORY.md');
+  assert.ok(doctor.memoryFinding('/m/MEMORY.md', 'x'.repeat(26 * 1024), 'p'));
+});
+
+test('ignoredSettings: subagentStatusLine and pluginDigests are dead keys now', () => {
+  const doctor = require('../src/doctor');
+  const out = doctor.ignoredSettings({ subagentStatusLine: {}, pluginDigests: {} }, { label: 'settings.json', path: '/s' });
+  const dead = out.find((f) => f.key === 'doc.deadKey');
+  assert.ok(dead);
+  assert.match(dead.args[1], /subagentStatusLine/);
+  assert.match(dead.args[1], /pluginDigests/);
+});

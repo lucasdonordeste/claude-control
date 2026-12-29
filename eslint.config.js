@@ -18,7 +18,7 @@ const nodeGlobals = {
 };
 
 module.exports = [
-  { ignores: ['node_modules/**', '*.vsix'] },
+  { ignores: ['node_modules/**', '*.vsix', 'media/vendor/**'] },
   js.configs.recommended,
   {
     languageOptions: {
@@ -45,5 +45,22 @@ module.exports = [
         CSS: 'readonly',
       },
     },
+  },
+  {
+    // Mission Control: three.js arrives as a global from media/vendor, and the
+    // layout module doubles as CommonJS for the unit tests.
+    files: ['media/mission*.js'],
+    languageOptions: {
+      globals: {
+        requestAnimationFrame: 'readonly',
+        setInterval: 'readonly',
+        clearTimeout: 'readonly',
+        module: 'writable',
+      },
+    },
+  },
+  {
+    files: ['scripts/three-entry.js'],
+    languageOptions: { sourceType: 'module' },
   },
 ];

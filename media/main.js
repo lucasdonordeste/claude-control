@@ -93,7 +93,7 @@
       TABS.map((t) => {
         const on = st.activeTab === t.id;
         const label = tr(t.key);
-        const dot = t.id === 'live' && st.live && st.live.waiting ? '<span class="tabdot"></span>' : '';
+        const dot = t.id === 'live' && st.live && (st.live.waiting || st.live.blocked) ? '<span class="tabdot"></span>' : '';
         const warn =
           t.id === 'doctor' && st.doctor && (st.doctor.counts.error || st.doctor.counts.warn)
             ? `<span class="tabdot ${st.doctor.counts.error ? 'err' : 'warn'}"></span>`

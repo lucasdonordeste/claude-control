@@ -16,6 +16,7 @@ const os = require('os');
 const path = require('path');
 const {
   CLAUDE_DIR,
+  CLAUDE_JSON,
   SETTINGS_PATH,
   HOOKS_DIR,
   fileExists,
@@ -380,6 +381,56 @@ function checkStaleSessions() {
   ];
 }
 
+// Auto memory's index is loaded into every session of its project, and Claude
+// Code warns (2.1.354) once it passes 200 lines or 25 KB — past that it is
+// truncated, and the memories at the bottom stop being recalled at all.
+const MEMORY_MAX_LINES = 200;
+const MEMORY_MAX_BYTES = 25 * 1024;
+
+// Pure: a finding for one MEMORY.md, or null when it is within bounds.
+function memoryFinding(file, text, project) {
+  const bytes = Buffer.byteLength(String(text || ''), 'utf8');
+  const lines = String(text || '').split('\n').length;
+  if (lines <= MEMORY_MAX_LINES && bytes <= MEMORY_MAX_BYTES) return null;
+  return {
+    id: 'memory:big:' + file,
+    severity: 'warn',
+    category: 'config',
+    key: 'doc.memoryBig',
+    args: [project, lines, Math.round(bytes / 1024)],
+    detailKey: 'doc.memoryBig.detail',
+    detailArgs: [MEMORY_MAX_LINES, MEMORY_MAX_BYTES / 1024],
+    file,
+    fix: { action: 'open', path: file },
+  };
+}
+
+function checkMemoryIndex() {
+  const dir = path.join(CLAUDE_DIR, 'projects');
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch (e) {
+    return [];
+  }
+  const out = [];
+  for (const n of names.slice(0, 500)) {
+    const file = path.join(dir, n, 'memory', 'MEMORY.md');
+    let text;
+    try {
+      if (fs.statSync(file).size > 4 * 1024 * 1024) continue; // not an index any more
+      text = fs.readFileSync(file, 'utf8');
+    } catch (e) {
+      continue;
+    }
+    // The directory name is the project path with separators turned into dashes.
+    const project = n.split('-').filter(Boolean).pop() || n;
+    const f = memoryFinding(file, text, project);
+    if (f) out.push(f);
+  }
+  return out;
+}
+
 // Notification hooks that reference our own scripts but whose scripts are gone,
 // or flag files left behind — the reason the sound/notify switches can look
 // enabled while doing nothing.
@@ -434,7 +485,8 @@ const PROJECT_BLOCKED_MODES = new Set(['auto', 'bypassPermissions']);
 // switch on telemetry export (2.1.282).
 const PROJECT_BLOCKED_ENV = /^(CLAUDE_CONFIG_DIR|CLAUDE_CODE_TMPDIR|TMPDIR|TMP|TEMP|CLAUDE_CODE_ENABLE_TELEMETRY|OTEL_\w+)$/;
 // Keys that no longer have any effect at all.
-const DEAD_KEYS = ['keybindingFlavor', 'taskOutputMaxChars'];
+// `subagentStatusLine` was removed in 2.1.323, `pluginDigests` is ignored since 2.1.325.
+const DEAD_KEYS = ['keybindingFlavor', 'taskOutputMaxChars', 'subagentStatusLine', 'pluginDigests'];
 const DEAD_ENV = ['TASK_MAX_OUTPUT_LENGTH'];
 // `Bash(ls) x` — text after the closing parenthesis invalidates the rule (2.1.260).
 const TRAILING_RULE_RE = /^[^()]+\([^()]*\)\s*\S/;
@@ -523,7 +575,7 @@ function run(ctx) {
   const files = [
     { label: 'settings.json', path: SETTINGS_PATH },
     { label: 'settings.local.json', path: path.join(CLAUDE_DIR, 'settings.local.json') },
-    { label: '.claude.json', path: path.join(os.homedir(), '.claude.json') },
+    { label: '.claude.json', path: CLAUDE_JSON },
   ];
   for (const r of roots) {
     const p = projectPaths(r);
@@ -565,6 +617,7 @@ function run(ctx) {
   });
   safely(checkVersions);
   safely(checkStaleSessions);
+  safely(checkMemoryIndex);
 
   findings.sort((a, b) => SEV[a.severity] - SEV[b.severity] || a.id.localeCompare(b.id));
 
@@ -675,4 +728,5 @@ module.exports = {
   compactPath,
   checkShadowed,
   ignoredSettings,
+  memoryFinding,
 };

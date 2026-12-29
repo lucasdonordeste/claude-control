@@ -19,6 +19,14 @@ Watch every live session and its subagent tree, get told the moment one needs yo
 <br />
 <br />
 
+### Mission Control — your agents, in 3D
+
+<img src="https://raw.githubusercontent.com/lucasdonordeste/claude-control/main/media/mission.png" alt="Mission Control — sessions as glowing cores with subagents in orbit, a radar floor, HUD gauges and a detail panel" width="720" />
+
+Every live session as a glowing core, its subagents in orbit, background agents on an outer ring — and the one waiting for you lit by a beam. Click to fly to it; Enter to resume.
+
+<br />
+
 ### Plan usage, live in your status bar
 
 ![Claude plan usage in the status bar — session and weekly gauges filling and changing color](https://raw.githubusercontent.com/lucasdonordeste/claude-control/main/media/statusbar.gif)
@@ -42,6 +50,17 @@ Claude Control reads all of it — from `~/.claude` and your project's `.claude/
 
 ## Features
 
+### 🛰️ Mission Control — the whole fleet at a glance
+
+Run **Claude Control: Open Mission Control** (or the 🚀 in the panel's title bar) for a full-tab, game-like 3D view of everything running on the machine:
+
+- **Sessions are cores** coloured by state — working, idle, running a command, or **waiting for you** (amber, with a light beam you can spot from across the scene). Each is ringed by its **context gauge** and **task progress**.
+- **Subagents orbit** their session, bright and fast while they run, drifting out once they return — with a live link and a travelling pulse to their parent.
+- **Projects are star systems** on a radar floor, the open one at the centre; **background agents** (`claude --bg`) ride an outer orbit.
+- **A HUD** with session/agent counts, the 5-hour and weekly gauges with burn-down, and an **event feed** of what just happened.
+- **Fly-to and act**: click a session (or press ←/→) to fly the camera to it and open its detail — question, context, tasks, subagents — with Resume/Attach, Files, Transcript and Stop. **W** jumps to whatever needs you.
+- Renders only while visible, respects reduced motion, has a low-power mode, and bundles three.js locally — no network.
+
 ### 📡 Live — every session, everywhere
 
 The tab that makes the rest make sense. Claude Code keeps a registry of running sessions, so this is not a guess:
@@ -50,6 +69,7 @@ The tab that makes the rest make sense. Claude Code keeps a registry of running 
 - **What it's doing this second** — "editing `main.js`", "running `npm test`", "delegating to a subagent" — with its live to-do list and progress.
 - **The subagent tree**, nested by real parentage, each agent showing its type, task, tokens and whether it is still running.
 - **"Waiting for you"** — a session blocked on a question is highlighted, flagged on the tab and in the status bar, and can raise a notification. It is the one thing you genuinely cannot see from another window.
+- **Background agents** (`claude --bg`): their state, what they are doing, and — when one is blocked — what it needs and the reply it suggests. Attach, logs, stop, restart or remove in one click, and get notified the moment one stops to ask.
 - **Actions**: resume in a terminal at the right directory — or attach to the live pane when the session runs in tmux — open it on claude.ai when Remote Control is on, open the transcript or the folder, or stop a stuck session.
 
 ### 📊 Metrics — where your plan actually goes
@@ -98,7 +118,7 @@ Claude Code records every prompt you send, across every project. **Claude Contro
 
 **Cursor** — open **Extensions**, search for **"Claude Control"**, and install. (Cursor uses the Open VSX registry, where this extension is published.) Or grab it from the [Open VSX page](https://open-vsx.org/extension/lucasdonordeste/claude-control).
 
-**VS Code** — not on the VS Code Marketplace yet. Download the latest `claude-control.vsix` from [Releases](https://github.com/lucasdonordeste/claude-control/releases), then run **"Extensions: Install from VSIX…"**.
+**VS Code** — install **Claude Control Panel** from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=lucasdonordeste.claude-control-panel) (the same extension; the Marketplace reserves the shorter name). Or download `claude-control.vsix` from [Releases](https://github.com/lucasdonordeste/claude-control/releases) and run **"Extensions: Install from VSIX…"**.
 
 Then **reload the window** and click the **sliders icon** in the Activity Bar.
 
@@ -132,7 +152,7 @@ Everything else — sessions, subagents, metrics, health checks — is computed 
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). It's a small, no-build plain-JS extension: `npm install`, then press **F5** to launch an Extension Development Host. `npm test` runs the unit tests and `npm run lint` the linter.
 
-The data layer lives in `src/` — one focused module per concern (`registry`, `session`, `agents`, `metrics`, `doctor`, `config`, `hooklib`, `actions`), all pure enough to test without VS Code. The webview is four plain scripts in `media/`, loaded in order: `icons` → `ui` → `views` → `main`.
+The data layer lives in `src/` — one focused module per concern (`registry`, `session`, `agents`, `metrics`, `doctor`, `config`, `hooklib`, `actions`), all pure enough to test without VS Code. The webview is four plain scripts in `media/`, loaded in order: `icons` → `ui` → `views` → `main`. Mission Control is `media/mission-layout.js` (pure, unit-tested) and `media/mission.js` (the three.js scene); three.js itself is a vendored bundle rebuilt with `npm run vendor:three`.
 
 ## License
 

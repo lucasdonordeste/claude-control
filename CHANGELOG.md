@@ -4,6 +4,51 @@ All notable changes to **Claude Control** are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0]
+
+Mission Control: every session, its subagents and your background agents as a
+live 3D scene in an editor tab. And caught up with Claude Code 2.1.312 → 2.1.358.
+
+### Added
+
+- **Mission Control (3D).** *Claude Control: Open Mission Control*, the rocket
+  in the panel's title bar, or the launcher at the top of Live. Each live
+  session is a glowing core — clay while it works, slate when idle, amber with a
+  light beam and a shockwave on the floor when it is waiting for you — ringed by
+  its context gauge and its task progress. Subagents orbit their session (fast
+  and bright while running, drifting out and dimming once they return), with a
+  link and a travelling pulse to the parent. Projects are star systems on a
+  radar floor, the open one at the centre. A HUD carries the counts, the 5-hour
+  and weekly gauges with their burn-down, and an event feed ("X launched an
+  Explore agent", "Y is waiting for you"); clicking a session flies the camera
+  to it and opens a detail panel with its question, context, tasks, subagents
+  and the same actions as its card — Resume/Attach, Files, Transcript, Stop.
+  Keyboard-first: ←/→ walk the sessions in priority order, Enter resumes, W jumps
+  to the next one that needs you, Esc returns to the overview, Space toggles the
+  orbit. It renders only while visible, honours reduced motion
+  (`claudeControl.missionControl.reducedMotion`, and the OS setting), and has a
+  low-power mode without bloom (`claudeControl.missionControl.quality`).
+  three.js is bundled locally — the view makes no network request.
+- **Background sessions (`claude --bg`).** The Live tab now lists the daemon's
+  sessions from `~/.claude/jobs`: their state, the line they wrote about what
+  they are doing, and — when one is blocked — what it needs from you and the
+  reply it suggests. Attach, Logs, Stop, Restart and Remove run the matching
+  `claude` command in a terminal. A blocked background session raises the same
+  notification and status-bar bell as a live one waiting on a question; a live
+  session that is also a background job carries its job state on its card.
+  The job's state file holds a credential; it is read by whitelist and never
+  leaves the extension host.
+- **Doctor:** an auto-memory `MEMORY.md` past 200 lines or 25 KB, which Claude
+  Code now truncates (2.1.354); `subagentStatusLine` (removed in 2.1.323) and
+  `pluginDigests` (ignored since 2.1.325) reported as dead keys.
+- **Hook events** `Interrupt` (2.1.335) and `PreSkillShellCommand` (2.1.332).
+
+### Fixed
+
+- **`CLAUDE_CONFIG_DIR` is honoured.** Since 2.1.347 Claude Code stops reading
+  `~/.claude` when it is set; the panel now reads sessions, transcripts,
+  settings and `.claude.json` from the same place Claude Code does.
+
 ## [1.10.0]
 
 Caught up with Claude Code 2.1.221 → 2.1.312. Two settings this panel wrote had
