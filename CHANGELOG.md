@@ -4,6 +4,23 @@ All notable changes to **Claude Control** are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.1]
+
+### Added
+
+- **Live image tuning in the Agent Office.** A small panel (bottom right,
+  collapsed by default; **G** hides or shows it) calibrates the picture in real
+  time: tone-mapping exposure, sun/moon intensity, environment (IBL) intensity,
+  fog density, and bloom strength, threshold and radius. Values are the
+  baseline the day/night cycle is built on, so the dusk transition keeps working;
+  *Reset* restores the defaults.
+
+### Changed
+
+- Bloom calibrated to threshold 0.85 / strength 0.35 / radius 0.4 at night (a
+  third of the strength by day), so only screens, bulbs and the neon glow; the
+  sun's shadow bias is −0.0005.
+
 ## [1.12.0]
 
 Mission Control becomes the **Agent Office**: your Claude Code sessions as a

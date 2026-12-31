@@ -12,3 +12,5 @@ export { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 export { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 export { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 export { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+// The live tuning panel (G in the office): exposure, light, environment, fog, bloom.
+export { GUI } from 'lil-gui';

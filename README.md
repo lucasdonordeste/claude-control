@@ -60,6 +60,7 @@ Run **Claude Control: Open the Agent Office** (or the 🚀 in the panel's title 
 - **A task whiteboard** on the wall (to do / doing / done, from the sessions' real task lists), a **wall clock** that tells the actual time, and a neon sign with your office's name (`claudeControl.missionControl.officeName`).
 - **Day and night**: sunlight through the windows with soft shadows and dust in the beams, or a night skyline with warm pendant lamps — toggle with **N**.
 - **A HUD** with counts, the 5-hour and weekly gauges, an event feed, and a **roster** of everyone in the office — click a name (or press ←/→) to fly to them and open their detail with Resume/Attach, Files, Transcript and Stop. **W** jumps to whoever needs you.
+- **Live image tuning** (**G**): exposure, sun/moon, environment light, fog and bloom, adjustable in real time.
 - Built with three.js PBR rendering — image-based lighting, ACES tone mapping, soft shadows, subtle bloom and SMAA — rendered only while visible, with reduced-motion and low-power modes, and bundled locally: no network.
 
 ### 📡 Live — every session, everywhere

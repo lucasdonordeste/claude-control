@@ -257,3 +257,14 @@ kbd { font-family: var(--mono); font-size: 9.5px; padding: 0 4px; border-radius:
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---------- live tuning panel (lil-gui, G) ---------- */
+.lil-gui.tune { position: absolute; right: 14px; bottom: 84px; z-index: 3; border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); }
+/* lil-gui redeclares its palette on every nested .lil-gui: theme the folders too. */
+.lil-gui.tune, .lil-gui.tune .lil-gui {
+  --background-color: rgba(252, 250, 246, 0.92); --title-background-color: #1d2230; --title-text-color: #fff;
+  --text-color: #1d2230; --widget-color: rgba(29, 34, 48, 0.1); --hover-color: rgba(29, 34, 48, 0.16);
+  --focus-color: rgba(29, 34, 48, 0.2); --number-color: #e5623a; --string-color: #22a565;
+  --font-family: var(--sans);
+}
+@media (max-width: 720px) { .lil-gui.tune { display: none; } }

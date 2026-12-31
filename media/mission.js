@@ -160,7 +160,7 @@
       composer.addPass(new THREE.RenderPass(scene3, camera));
       // A high threshold: only emissive things — screens, bulbs, the neon sign —
       // bloom. Lit walls and desks never reach it.
-      bloom = new THREE.UnrealBloomPass(new THREE.Vector2(256, 256), 0.5, 0.45, 0.82);
+      bloom = new THREE.UnrealBloomPass(new THREE.Vector2(256, 256), TUNE_DEFAULT.bloomStrength, TUNE_DEFAULT.bloomRadius, TUNE_DEFAULT.bloomThreshold);
       composer.addPass(bloom);
       composer.addPass(new THREE.SMAAPass());
       composer.addPass(new THREE.OutputPass());
@@ -837,7 +837,7 @@
     const sun = new THREE.DirectionalLight(0xfff0d8, 3.2);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.bias = -0.00035;
+    sun.shadow.bias = -0.0005;
     sun.shadow.normalBias = 0.025;
     sun.shadow.radius = 3;
     scene3.add(sun, sun.target);
@@ -848,6 +848,43 @@
     interior.position.set(0, 3.0, 0);
     scene3.add(interior);
     Object.assign(lights, { sun, hemi, interior });
+  }
+
+  // Live calibration (the G panel). Every value is the baseline the day/night
+  // curve is built on, so tuning keeps the dusk transition working: exposure
+  // and the bloom pair are absolute; light, environment and fog are gains.
+  const TUNE_DEFAULT = {
+    exposure: 1.0,
+    sun: 1.0,
+    env: 1.0,
+    fog: 1.0,
+    bloomStrength: 0.35,
+    bloomThreshold: 0.85,
+    bloomRadius: 0.4,
+  };
+  const tune = Object.assign({}, TUNE_DEFAULT);
+  let gui = null;
+  function buildTuning() {
+    if (gui || !THREE.GUI || !renderer) return;
+    {
+      gui = new THREE.GUI({ title: tr('office.tune.title'), autoPlace: false, width: 260 });
+      gui.domElement.classList.add('tune');
+      document.getElementById('mc').appendChild(gui.domElement);
+      gui.add(tune, 'exposure', 0.3, 2.5, 0.01).name(tr('office.tune.exposure'));
+      gui.add(tune, 'sun', 0, 3, 0.01).name(tr('office.tune.sun'));
+      gui.add(tune, 'env', 0, 3, 0.01).name(tr('office.tune.env'));
+      gui.add(tune, 'fog', 0, 4, 0.01).name(tr('office.tune.fog'));
+      const b = gui.addFolder(tr('office.tune.bloom'));
+      b.add(tune, 'bloomStrength', 0, 2, 0.01).name(tr('office.tune.strength'));
+      b.add(tune, 'bloomThreshold', 0, 1, 0.005).name(tr('office.tune.threshold'));
+      b.add(tune, 'bloomRadius', 0, 1, 0.01).name(tr('office.tune.radius'));
+      gui.add({ reset: () => { Object.assign(tune, TUNE_DEFAULT); gui.controllersRecursive().forEach((c) => c.updateDisplay()); } }, 'reset').name(tr('office.tune.reset'));
+      gui.close(); // collapsed by default: a title bar until you open it
+    }
+  }
+  function toggleTuning() {
+    if (!gui) return buildTuning();
+    gui.show(gui._hidden);
   }
 
   // 0 = night, 1 = day; eased so the toggle is a dusk, not a light switch.
@@ -866,13 +903,13 @@
     scene3.fog.color.copy(scene3.background);
     // Daylight is the strong key; the fog thins out by day (clear air) and
     // closes in a little at night, always in the background's colour.
-    scene3.fog.density = 0.016 - 0.009 * k;
-    lights.sun.intensity = 0.35 + 1.9 * k;
+    scene3.fog.density = (0.016 - 0.009 * k) * tune.fog;
+    lights.sun.intensity = (0.35 + 1.9 * k) * tune.sun;
     lights.sun.color.copy(C.moon).lerp(C.sun, k);
     lights.hemi.intensity = 0.12 + 0.28 * k;
     lights.interior.intensity = 7 * n;
-    scene3.environmentIntensity = 0.28 + 0.27 * k;
-    renderer.toneMappingExposure = 0.95 - 0.05 * k;
+    scene3.environmentIntensity = (0.28 + 0.27 * k) * tune.env;
+    renderer.toneMappingExposure = tune.exposure * (1 - 0.05 * k);
     LIB.mat.bulb.emissiveIntensity = 0.3 + 3.2 * n;
     if (room.skyDay) {
       room.skyDay.material.opacity = k;
@@ -881,9 +918,11 @@
     if (room.sign) room.sign.mat.emissiveIntensity = 0.55 + 0.6 * n;
     if (room.dust) room.dust.material.opacity = 0.55 * k;
     if (bloom) {
-      // Bloom is for screens and bulbs at night; by day only a hint of it.
-      bloom.strength = 0.12 + 0.5 * n;
-      bloom.threshold = 0.95 - 0.12 * n;
+      // Only emissives bloom (screens, bulbs, the sign): the threshold keeps lit
+      // walls out. Full strength at night; by day a third of it, a notch higher.
+      bloom.strength = tune.bloomStrength * (0.35 + 0.65 * n);
+      bloom.threshold = Math.min(1, tune.bloomThreshold + 0.1 * k);
+      bloom.radius = tune.bloomRadius;
     }
   }
 
@@ -1923,6 +1962,8 @@
       ev.preventDefault();
     } else if (k === 'f' || k === 'F') {
       frameAll(false);
+    } else if (k === 'g' || k === 'G') {
+      toggleTuning();
     }
   });
 
@@ -2099,7 +2140,7 @@
     }
     if (!st.webgl) h += `<div class="emptyst"><b>${esc(tr('mc.noWebgl'))}</b><span>${esc(tr('mc.noWebglHint'))}</span></div>`;
     if (!sc) h += `<div class="emptyst"><b>${esc(tr('boot.loading'))}</b></div>`;
-    h += `<div class="keys"><kbd>←</kbd><kbd>→</kbd> ${esc(tr('mc.k.select'))} · <kbd>↵</kbd> ${esc(tr('mc.k.resume'))} · <kbd>W</kbd> ${esc(tr('mc.k.waiting'))} · <kbd>N</kbd> ${esc(tr('office.k.daynight'))} · <kbd>Esc</kbd> ${esc(tr('mc.k.overview'))}</div>`;
+    h += `<div class="keys"><kbd>←</kbd><kbd>→</kbd> ${esc(tr('mc.k.select'))} · <kbd>↵</kbd> ${esc(tr('mc.k.resume'))} · <kbd>W</kbd> ${esc(tr('mc.k.waiting'))} · <kbd>N</kbd> ${esc(tr('office.k.daynight'))} · <kbd>G</kbd> ${esc(tr('office.k.tune'))} · <kbd>Esc</kbd> ${esc(tr('mc.k.overview'))}</div>`;
     if (flashMsg) h += `<div class="flash">${esc(flashMsg)}</div>`;
 
     // Only touch the DOM when the HUD changed: a rewrite every tick would eat a
@@ -2317,6 +2358,7 @@
       drawSign();
       if (room.whiteboard) room.whiteboard.sig = '';
       drawWhiteboard();
+      buildTuning(); // after the strings arrive: its labels are translated
       renderHud();
     } else if (m.type === 'scene' && m.scene) {
       applyScene(m.scene);
