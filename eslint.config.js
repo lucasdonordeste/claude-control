@@ -53,6 +53,7 @@ module.exports = [
     languageOptions: {
       globals: {
         requestAnimationFrame: 'readonly',
+        fetch: 'readonly',
         setInterval: 'readonly',
         clearTimeout: 'readonly',
         module: 'writable',

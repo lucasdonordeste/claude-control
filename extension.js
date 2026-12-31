@@ -26,6 +26,7 @@ function activate(context) {
   extState = context.globalState;
   const provider = new ControlViewProvider(context);
   currentProvider = provider;
+  currentContext = context;
 
   // The extension can claim six status-bar slots; on a small screen that pushes
   // the branch name off the left side, and VS Code lets a user hide an item but
@@ -235,9 +236,28 @@ function scopedRoots() {
 const RATING_KEY = 'rating.state';
 // Who sits where in the Agent Office, when someone rearranged the desks.
 const SEATS_KEY = 'office.seats';
+const NAMES_KEY = 'office.names';
+const PETS_KEY = 'office.pets';
 function openReviews(context) {
   return vscode.env.openExternal(vscode.Uri.parse(rating.reviewUrl(context.extension && context.extension.id)));
 }
+// The office, shown once: after installing or updating, the first time a Claude
+// session is running in a focused window. Never again after that, and never
+// taking the keyboard from whoever is typing.
+const INTRO_KEY = 'office.introduced';
+let introducing = false;
+async function maybeIntroduce() {
+  if (introducing || !currentContext || !currentProvider || !vscode.window.state.focused) return;
+  if (currentContext.globalState.get(INTRO_KEY)) return void (introducing = true);
+  if (!lastLive || !(lastLive.sessions || []).some((s) => s.alive)) return;
+  introducing = true;
+  await currentContext.globalState.update(INTRO_KEY, '1.14');
+  MissionControl.open(currentContext, currentProvider, true);
+  vscode.window.showInformationMessage(t('office.intro'));
+  // And its page in the browser, this one time.
+  vscode.env.openExternal(vscode.Uri.parse('https://github.com/lucasdonordeste/claude-control#readme'));
+}
+
 async function maybeAskRating(context) {
   const now = Date.now();
   const state = rating.touch(context.globalState.get(RATING_KEY), now);
@@ -363,6 +383,7 @@ let lastStatus = null; // Anthropic's status page, or null while healthy/unknown
 // Keyed by window so a new one rearms the warning by itself.
 let quotaWarned = { five: null, week: null };
 let currentProvider = null;
+let currentContext = null;
 let lastUsage = undefined; // undefined = loading, null = unavailable, {} = data
 let lastState = '';
 let lastLive = { groups: [], sessions: [], total: 0, hidden: 0, waiting: 0, agents: 0, jobs: [], blocked: 0 };
@@ -671,6 +692,9 @@ function alertWaiting(live) {
     if (!s.waiting) continue;
     waitingNow.add(s.sessionId);
     if (notifiedWaiting.has(s.sessionId)) continue;
+    // A permission prompt is usually answered on the spot by whoever is at that
+    // terminal; only one left hanging is news.
+    if (!s.ask && Date.now() - s.waitingSince < 15000) continue;
     notifiedWaiting.add(s.sessionId);
     const label = s.title || s.name || s.project;
     vscode.window
@@ -737,6 +761,7 @@ function refreshLive() {
   alertWaiting(lastLive);
   if (currentProvider) currentProvider.pushUsage();
   MissionControl.push();
+  maybeIntroduce().catch(() => {});
   try {
     updateStatusBar();
   } catch (e) {
@@ -1443,6 +1468,12 @@ class ControlViewProvider {
           break;
         }
         this.terminals.delete(sid);
+        // Running in one of this window's own terminals: that is the place.
+        const home = msg.alive && (await terminalOf(msg.pid));
+        if (home) {
+          home.show();
+          break;
+        }
         // Running in tmux: join the very pane, rather than offering a fork.
         if (msg.alive && msg.tmux && claude.actions.TMUX_TARGET_RE.test(String(msg.tmux))) {
           const term = this.runInTerminal(t('term.attach'), claude.actions.tmuxAttachCommand(msg.tmux), msg.cwd);
@@ -1862,12 +1893,55 @@ ${scripts}
 // outer ring. It owns no state of its own — refreshLive() pushes the scene each
 // tick, and every action it offers is forwarded to the sidebar's handler, which
 // already validates what it is given.
+// ---- talking to a running session --------------------------------------------
+// The integrated terminal a Claude process lives in, if it is one of ours.
+async function terminalOf(pid) {
+  if (!(Number(pid) > 0) || !vscode.window.terminals.length) return null;
+  const parents = await claude.reply.processParents();
+  if (!parents.size) return null;
+  for (const term of vscode.window.terminals) {
+    if (term.exitStatus !== undefined) continue;
+    const top = await term.processId;
+    if (top && claude.reply.descends(pid, top, parents)) return term;
+  }
+  return null;
+}
+
+// How a session can be reached: its tmux pane, this window's terminal, or not
+// at all (another window, a plain terminal, the Claude Code panel).
+async function channelOf(s) {
+  if (!s || !s.alive || !(s.pid > 0)) return null;
+  const { tmux, descends, processParents } = claude.reply;
+  const pane = tmux.pane(s.tmux);
+  if (pane) {
+    try {
+      // The pane must still hold this very process, not a shell it returned to.
+      if (descends(s.pid, await tmux.panePid(pane), await processParents())) return { kind: 'tmux', pane };
+    } catch (e) {
+      /* tmux gone, or on another socket: try the terminals */
+    }
+  }
+  const term = await terminalOf(s.pid);
+  return term ? { kind: 'terminal', term } : null;
+}
+
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const TERM_KEYS = { Enter: '\r', Right: '\x1b[C' };
+async function typeSteps(ch, steps) {
+  for (const step of steps) {
+    if (ch.kind === 'tmux') await claude.reply.tmux.send(ch.pane, step);
+    else ch.term.sendText(step.key ? TERM_KEYS[step.key] : step.raw, false);
+    await pause(320); // the menu redraws between keys
+  }
+}
+
 const MissionControl = {
+  sending: new Set(),
   panel: null,
   provider: null,
   ready: false,
 
-  open(context, provider) {
+  open(context, provider, quiet) {
     this.provider = provider;
     if (this.panel) {
       this.panel.reveal(undefined, false);
@@ -1878,7 +1952,7 @@ const MissionControl = {
     const panel = vscode.window.createWebviewPanel(
       'claudeControl.missionControl',
       t('mc.title'),
-      { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
+      { viewColumn: vscode.ViewColumn.Active, preserveFocus: !!quiet },
       { enableScripts: true, localResourceRoots: [media] }
     );
     this.panel = panel;
@@ -1924,6 +1998,8 @@ const MissionControl = {
         quality: cfg('missionControl.quality', 'high'),
         officeName: String(cfg('missionControl.officeName', '') || '').slice(0, 40),
         seats: claude.scene.mergeSeats(extState && extState.get(SEATS_KEY), []),
+        names: claude.scene.mergeNames(extState && extState.get(NAMES_KEY)),
+        pets: claude.scene.mergePets(extState && extState.get(PETS_KEY)),
       });
       this.push();
       return;
@@ -1938,11 +2014,149 @@ const MissionControl = {
       return;
     }
     if (m.type === 'openSidebar') return vscode.commands.executeCommand('claudeControl.showLive');
+    if (m.type === 'rename') {
+      if (extState) await extState.update(NAMES_KEY, claude.scene.mergeNames(extState.get(NAMES_KEY), m.key, m.name));
+      return;
+    }
+    if (m.type === 'pets') {
+      if (extState) await extState.update(PETS_KEY, claude.scene.mergePets(extState.get(PETS_KEY), m.key, m.coats));
+      return;
+    }
+    try {
+      if (m.type === 'talk') return await this.talk(m.sid);
+      if (m.type === 'reply') return await this.reply(m);
+      if (m.type === 'memories') return this.post({ type: 'memories', shelves: claude.memory.shelves(this.places()) });
+      if (m.type === 'openMemory') {
+        // Only a file the shelf itself lists: the webview never names a path freely.
+        const file = String(m.file || '');
+        if (claude.memory.shelves(this.places()).some((s) => s.items.some((i) => i.file === file))) openDoc(file);
+        return;
+      }
+      if (m.type === 'places') return this.post({ type: 'places', places: this.places() });
+      if (m.type === 'hire') return this.hire(m);
+    } catch (e) {
+      vscode.window.showErrorMessage(t('host.err.prefix') + (e.message || e));
+      return;
+    }
     if (m.type !== 'act' || !claude.scene.ACTIONS.has(String(m.act || ''))) return;
     if (!this.provider) return;
     const params = m.params && typeof m.params === 'object' ? m.params : {};
     // Spread first, so nothing in params can choose a different handler.
     await this.provider.onMessage({ ...params, type: String(m.act) });
+  },
+
+  post(msg) {
+    if (this.panel) this.panel.webview.postMessage(msg);
+  },
+
+  // The live session behind an id, from our own poll — cwd, pid and pane are
+  // never taken from the webview.
+  session(sid) {
+    for (const g of (lastLive && lastLive.groups) || []) {
+      for (const s of g.sessions || []) if (s.sessionId === sid) return s;
+    }
+    return null;
+  },
+
+  // Folders an agent can be hired into: this window's, then where others work.
+  places() {
+    const out = [...projectRoots()];
+    for (const g of (lastLive && lastLive.groups) || []) for (const s of g.sessions || []) if (s.cwd) out.push(s.cwd);
+    return [...new Set(out)].filter((d) => claude.dirExists(d)).slice(0, 30);
+  },
+
+  async talk(sid) {
+    const s = this.session(String(sid || ''));
+    if (!s) return;
+    const ch = await channelOf(s);
+    let menu = null;
+    if (ch && ch.kind === 'tmux' && s.waiting) {
+      try {
+        menu = claude.reply.parseMenu(await claude.reply.tmux.capture(ch.pane));
+      } catch (e) {
+        /* no screen, no menu: the panel offers to open the conversation */
+      }
+    }
+    this.post({
+      type: 'talk',
+      sid: s.sessionId,
+      channel: ch ? ch.kind : '',
+      menu,
+      turns: session.conversation(s.cwd, s.sessionId, 24),
+    });
+  },
+
+  // m: { sid, text } to say something, { sid, askId, answers } for a question,
+  // { sid, menu, n, text } for a dialog read off the screen. Whatever it is, it
+  // is checked against the session as it is now, not as it was when drawn.
+  async reply(m) {
+    const sid = String(m.sid || '');
+    const done = (ok, reason) => this.post({ type: 'replied', sid, ok, reason: reason || '' });
+    const s = this.session(sid);
+    if (!s) return done(false, 'gone');
+    if (this.sending.has(sid)) return done(false, 'busy');
+    this.sending.add(sid);
+    try {
+      const { reply } = claude;
+      const ch = await channelOf(s);
+      if (!ch) return done(false, 'unreachable');
+      const now = session.readSessionInfo(session.transcriptPath(s.cwd, sid));
+      const ask = now && now.pendingAsk;
+      const screen = ch.kind === 'tmux' ? await reply.tmux.capture(ch.pane) : null;
+      const menu = screen == null ? null : reply.parseMenu(screen);
+      let steps;
+      if (m.askId) {
+        if (!ask || ask.id !== m.askId) return done(false, 'changed');
+        if (screen != null && !(menu && reply.showsQuestion(screen, ask.questions[0] && ask.questions[0].question))) {
+          return done(false, 'changed');
+        }
+        steps = reply.answerSteps(ask.questions, m.answers);
+      } else if (m.menu) {
+        if (!reply.sameMenu(menu, m.menu)) return done(false, 'changed');
+        steps = reply.menuSteps(menu, Number(m.n), m.text);
+      } else {
+        // Typed into an open dialog, a message would press its options instead.
+        // The registry is read again here: a permission prompt that opened since
+        // the last poll would take this message's Enter as its "Yes".
+        const fresh = claude.registry.liveSessions().find((e) => e.sessionId === sid);
+        if (!fresh || !fresh.alive) return done(false, 'gone');
+        if (menu || ask || fresh.status === 'waiting') return done(false, 'asking');
+        steps = reply.saySteps(m.text);
+      }
+      if (!steps) return done(false, 'invalid');
+      await typeSteps(ch, steps);
+      done(true);
+    } catch (e) {
+      done(false, 'failed');
+    } finally {
+      this.sending.delete(sid);
+      for (const ms of [900, 2500]) {
+        setTimeout(() => {
+          refreshLive();
+          this.talk(sid).catch(() => {});
+        }, ms);
+      }
+    }
+  },
+
+  // A new agent: a named session in a terminal of this window, so it can be
+  // answered from the office from its first question on.
+  hire(m) {
+    const cwd = this.places().find((d) => d === m.cwd);
+    if (!cwd) return this.post({ type: 'hired', ok: false });
+    const one = (v, n) => claude.reply.cleanText(v).replace(/\s+/g, ' ').slice(0, n);
+    const q = (v) => claude.actions.quoteFor(process.platform, v);
+    const name = one(m.name, 24);
+    const task = one(m.task, 4000);
+    // Never a mode that skips the checks: that is chosen at a terminal, not here.
+    const perm = ['manual', 'plan', 'acceptEdits'].includes(m.perm) ? m.perm : '';
+    this.provider.runInTerminal(
+      name || t('term.resume'),
+      'claude' + (name ? ` -n ${q(name)}` : '') + (perm ? ` --permission-mode ${perm}` : '') + (task ? ` -- ${q(task)}` : ''),
+      cwd
+    );
+    this.post({ type: 'hired', ok: true });
+    for (const ms of [4000, 9000]) setTimeout(() => refreshLive(), ms);
   },
 
   html(context, webview) {
@@ -1951,8 +2165,10 @@ const MissionControl = {
     const csp =
       `default-src 'none'; img-src ${webview.cspSource} data: blob:; ` +
       `style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource}; ` +
+      // The people: models are fetched from media/, their textures from blobs.
+      `connect-src ${webview.cspSource} blob:; ` +
       `script-src 'nonce-${nonce}';`;
-    const scripts = ['vendor/three.min.js', 'mission-layout.js', 'mission.js']
+    const scripts = ['vendor/three.min.js', 'mission-layout.js', 'mission-people.js', 'mission.js']
       .map((f) => `  <script nonce="${nonce}" src="${uri(f)}"></script>`)
       .join('\n');
     return `<!DOCTYPE html>

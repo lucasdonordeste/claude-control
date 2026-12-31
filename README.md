@@ -21,7 +21,7 @@ Watch every live session and its subagent tree, get told the moment one needs yo
 
 ### Agent Office — your agents, in 3D
 
-<img src="https://raw.githubusercontent.com/lucasdonordeste/claude-control/main/media/mission.png" alt="Agent Office — an isometric 3D office where each Claude Code session is a person at a desk, subagents sit on stools beside them, with a task whiteboard, name chips and a roster" width="720" />
+<img src="https://raw.githubusercontent.com/lucasdonordeste/claude-control/main/media/mission.png" alt="Agent Office — a 3D office where each Claude Code session is a realistic person at a desk; one stands and waves while its question is answered from the panel beside it" width="720" />
 
 Every live session is a person at a desk; its subagents pull up stools beside it; the one that needs you stands up and waves. Click someone to see what they are doing; Enter to resume.
 
@@ -54,16 +54,15 @@ Claude Control reads all of it — from `~/.claude` and your project's `.claude/
 
 Run **Claude Control: Open the Agent Office** (or the 🚀 in the panel's title bar) for a full-tab, game-like 3D office with everything running on the machine:
 
-- **Every session is a person at a desk**, with a name chip and a pose that says what it is doing: **typing** while it works, **watching the terminal** while a command runs, **leaning back** when idle — and **standing up, hand raised**, with a "!" bubble and an amber ring, when it is **waiting for you**.
-- **Monitors show the real thing**: scrolling code with the current activity in the title bar, a green terminal while a command runs, a big "?" when it needs you, a screensaver when idle.
-- **Subagents pull up a stool** beside their session, laptop on their knees; **background agents** (`claude --bg`) get desks of their own.
-- **A task whiteboard** on the wall that opens (**B**) into a board of every session's real tasks — needs you / to do / doing / done; click a card to fly to its owner.
-- **Arrange the desks** (**O**): drag one onto another to swap them; the seating is remembered.
-- **Details that are true**: a **wall clock** that tells the actual time, and a neon sign with your office's name (`claudeControl.missionControl.officeName`).
-- **Day and night**: sunlight through the windows with soft shadows and dust in the beams, or a night skyline with warm pendant lamps — toggle with **N**.
-- **A HUD** with counts, the 5-hour and weekly gauges, an event feed, and a **roster** of everyone in the office — click a name (or press ←/→) to fly to them and open their detail with Resume/Attach, Files, Transcript and Stop. **W** jumps to whoever needs you.
-- **Live image tuning** (**G**): exposure, sun/moon, environment light, fog and bloom, adjustable in real time.
-- Built with three.js PBR rendering — image-based lighting, ACES tone mapping, soft shadows, subtle bloom and SMAA — rendered only while visible, with reduced-motion and low-power modes, and bundled locally: no network.
+- **Every session is a person at a desk**: realistic, motion-captured people who type while it works, lean back when idle, and **stand up and wave when it needs you**. Subagents sit beside their session; when one starts, its session's person walks over to explain the task.
+- **Answer from there** (**Q**): Claude's questions with their real options, or your own words. For sessions in tmux, permission requests and plans too.
+- **Read and continue the conversation**: click a person to see what was said and send a message. Works for sessions in tmux or in a terminal of the same window; for the rest, one click opens the conversation.
+- **Monitors show the real thing**: what each session is doing now, the last things it did, and its task progress.
+- **An hourglass per desk** is the context used. **The wall** has the 5-hour and weekly limits and the actual time.
+- **The whiteboard** (**B**) is every session's real tasks. **The bookshelf** (**M**) is Claude's memories, searchable; when a session reads or writes one, its person goes and takes that book.
+- **Hire** (**C**) a new agent with a name, a folder, a first task and its permissions; **dismiss** one, which ends the real session after a confirmation and keeps the conversation; **rename** anyone; **arrange** the desks (**O**); adopt **pets**.
+- **In English or Portuguese**: set `claudeControl.language`, or let it follow the editor.
+- **Day and night** (**N**), **live image tuning** (**G**), reduced-motion and low-power modes. Rendered only while visible, bundled locally: no network.
 
 ### 📡 Live — every session, everywhere
 
@@ -156,7 +155,7 @@ Everything else — sessions, subagents, metrics, health checks — is computed 
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). It's a small, no-build plain-JS extension: `npm install`, then press **F5** to launch an Extension Development Host. `npm test` runs the unit tests and `npm run lint` the linter.
 
-The data layer lives in `src/` — one focused module per concern (`registry`, `session`, `agents`, `metrics`, `doctor`, `config`, `hooklib`, `actions`), all pure enough to test without VS Code. The webview is four plain scripts in `media/`, loaded in order: `icons` → `ui` → `views` → `main`. The Agent Office is `media/mission-layout.js` (pure, unit-tested) and `media/mission.js` (the three.js scene); three.js itself is a vendored bundle rebuilt with `npm run vendor:three`.
+The data layer lives in `src/` — one focused module per concern (`registry`, `session`, `agents`, `metrics`, `doctor`, `config`, `hooklib`, `actions`), all pure enough to test without VS Code. The webview is four plain scripts in `media/`, loaded in order: `icons` → `ui` → `views` → `main`. The Agent Office is `media/mission-layout.js` (pure, unit-tested), `media/mission-people.js` (the characters) and `media/mission.js` (the three.js scene); three.js itself is a vendored bundle rebuilt with `npm run vendor:three`.
 
 ## License
 

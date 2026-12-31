@@ -77,14 +77,36 @@
     officeName: '',
     seats: [], // hand-made desk order, station keys
     arrange: false,
-    boardOpen: false,
+    panel: '', // the open sheet: 'inbox' | 'board' | 'memory' | 'hire'
     board: null,
+    memories: null,
+    places: [],
+    custom: {}, // names given by hand, by station key
+    cast: null,
+    pets: {}, // coats adopted, by station key
+    petsOpen: false,
+    memoryUse: Object.create(null), // file name -> who last took it from the shelf
+    talk: Object.create(null), // session id -> { turns, channel, menu }
+    drafts: Object.create(null), // what is being typed, by field: survives a redraw
+    picks: Object.create(null), // options ticked, by '<ask id>:<question>'
+    sending: Object.create(null), // session id -> when
+    sent: Object.create(null), // session id -> what was just answered
+    renaming: '',
     feed: [],
     webgl: true,
   };
   const BOARD = '@board'; // what picking the whiteboard returns
+  const SHELF = '@shelf'; // and the bookshelf
+  const DOOR = '@door'; // the way in: hires someone
+  const LIMITS = '@limits';
+  const CLOCK = '@clock';
+  const LAMP = '@lamp';
   const save = () => vscode.setState({ focus: st.focus, day: st.day, autoRotate: st.autoRotate });
   const osReduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  // The people's models sit next to this script.
+  const SCRIPT = (document.currentScript && document.currentScript.src) || '';
+  const people = window.CCPeople && window.THREE ? window.CCPeople(window.THREE, SCRIPT.replace(/mission\.js.*$/, 'people/')) : null;
 
   // =========================================================== render core ==
   let renderer, scene3, camera, controls, composer, bloom, timer, pmrem, envTex, maxAniso;
@@ -485,6 +507,7 @@
 
   function buildRoom(W, D) {
     disposeRoom();
+    wallWas.clear();
     room.W = W;
     room.D = D;
     const g = new THREE.Group();
@@ -492,9 +515,9 @@
 
     // Diorama base: a floor slab on a dark plinth with a clay trim line.
     const fw = LIB.floorWood;
-    fw.map.repeat.set(W / 4, D / 4);
-    fw.bump.repeat.set(W / 4, D / 4);
-    fw.normal.repeat.set(W / 4, D / 4);
+    fw.map.repeat.set(W / 2.6, D / 2.6);
+    fw.bump.repeat.set(W / 2.6, D / 2.6);
+    fw.normal.repeat.set(W / 2.6, D / 2.6);
     const floorMat = own(
       new THREE.MeshPhysicalMaterial({
         map: fw.map,
@@ -528,8 +551,9 @@
     const winW = 1.7;
     const sill = 0.95;
     const top = 2.55;
-    const span = W / 2 - 0.6 - deskStart;
-    const winCount = Math.max(2, Math.floor(span / 2.6));
+    const doorX = W / 2 - DOOR_IN;
+    const span = doorX - 0.75 - deskStart;
+    const winCount = Math.max(1, Math.floor(span / 2.4));
     const xs = [];
     for (let i = 0; i < winCount; i++) xs.push(deskStart + (span * (i + 0.5)) / winCount);
     const addWall = (x0, x1, y0, y1) => {
@@ -538,14 +562,16 @@
       m.position.set((x0 + x1) / 2, (y0 + y1) / 2, -D / 2 - t / 2);
       back.add(m);
     };
-    addWall(-W / 2 - t, W / 2, 0, sill);
-    addWall(-W / 2 - t, W / 2, top, H);
+    addWall(-W / 2 - t, doorX - 0.5, 0, sill);
+    addWall(-W / 2 - t, doorX - 0.5, top, H);
+    addWall(doorX - 0.5, doorX + 0.5, 2.15, H);
+    addWall(doorX + 0.5, W / 2, 0, H);
     let cursor = -W / 2 - t;
     for (const x of xs) {
       addWall(cursor, x - winW / 2, sill, top);
       cursor = x + winW / 2;
     }
-    addWall(cursor, W / 2, sill, top);
+    addWall(cursor, doorX - 0.5, sill, top);
     const frameMat = own(new THREE.MeshStandardMaterial({ color: 0x2a2e36, roughness: 0.45, metalness: 0.5 }));
     const ledgeMat = own(new THREE.MeshStandardMaterial({ color: 0xf2ede4, roughness: 0.5 }));
     for (const x of xs) {
@@ -581,7 +607,7 @@
     // Just wider than the window strip and close behind the wall: seen through
     // the glass, never around the room's edges.
     const skyL = deskStart - 0.3;
-    const skyR = W / 2 - 0.02;
+    const skyR = doorX - 0.6;
     const skyGeo = own(new THREE.PlaneGeometry(skyR - skyL, top - sill + 0.6));
     const skyMat = (day) =>
       own(new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffffff, emissiveMap: own(skyTexture(day)), transparent: true, fog: false, opacity: day ? 1 : 0 }));
@@ -618,17 +644,22 @@
     left.add(wb);
     wbFace.userData.pick = BOARD;
     room.whiteboard = { tex: wbTex, sig: '', face: wbFace };
-    left.add(bookshelf(-W / 2 + 0.25, -D / 2 + 4.4));
+    room.shelves = [];
+    for (let i = 0; i < SHELVES; i++) left.add(bookshelf(-W / 2 + 0.25, -D / 2 + 4.4 + i * 1.31, i));
+    fillShelf();
     g.add(left);
     room.walls.push(left);
+
+    back.add(buildDoor(doorX, D));
 
     // The neon sign over the windows: the office's name, lit at night.
     const signTex = own(canvasTex(1024, 160, () => {}));
     const signMat = own(
-      new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffffff, emissiveMap: signTex, emissiveIntensity: 0.4, transparent: true, roughness: 0.5 })
+      new THREE.MeshStandardMaterial({ color: 0x000000, map: signTex, emissive: 0xffffff, emissiveMap: signTex, emissiveIntensity: 0.4, transparent: true, roughness: 0.5 })
     );
     const sign = new THREE.Mesh(own(new THREE.PlaneGeometry(4.2, 0.66)), signMat);
-    sign.position.set((deskStart + W / 2) / 2, 2.95, -D / 2 + 0.02);
+    sign.scale.setScalar(Math.min(1, span / 4.4));
+    sign.position.set(deskStart + span / 2, 2.95, -D / 2 + 0.02);
     back.add(sign);
     room.sign = { tex: signTex, mat: signMat, text: '' };
 
@@ -646,16 +677,34 @@
     clock.add(face, rim, hourHand, minHand);
     clock.position.set(-W / 2 + 2.3, 2.55, -D / 2 + 0.05);
     back.add(clock);
-    room.clock = { hour: hourHand, min: minHand };
+    face.userData.pick = CLOCK;
+    room.clock = { hour: hourHand, min: minHand, face, spin: 0 };
+
+    // Under it, the plan's limits: the 5-hour session and the week.
+    const limTex = own(canvasTex(640, 360, () => {}));
+    const lim = new THREE.Group();
+    const limFrame = mesh(rbox(1.86, 1.08, 0.05, 0.02), LIB.mat.bezel);
+    const limMat = own(new THREE.MeshStandardMaterial({ color: 0x050608, emissive: 0xffffff, emissiveMap: limTex, emissiveIntensity: 0.95, roughness: 0.2 }));
+    const limFace = new THREE.Mesh(own(new THREE.PlaneGeometry(1.78, 1.0)), limMat);
+    limFace.position.z = 0.027;
+    lim.add(limFrame, limFace);
+    lim.position.set(-W / 2 + 2.3, 1.5, -D / 2 + 0.04);
+    back.add(lim);
+    limFace.userData.pick = LIMITS;
+    room.limits = { tex: limTex, sig: '', face: limFace };
+
+    const cooler = waterCooler();
+    cooler.position.set(-W / 2 + COOLER, 0, -D / 2 + 0.24);
+    g.add(cooler, contact(0.6, 0.6, -W / 2 + COOLER, -D / 2 + 0.24, 0.55));
 
     // Lounge and plants.
     g.add(lounge(-W / 2 + 2.1, D / 2 - 2.6));
-    for (const [cx, cz, cs] of [[-W / 2 + 0.55, D / 2 - 0.55, 1], [W / 2 - 0.55, -D / 2 + 0.6, 0.9], [-W / 2 + 0.55, -D / 2 + 0.6, 0.75]]) {
+    for (const [cx, cz, cs] of [[-W / 2 + 0.55, D / 2 - 0.55, 1], [W / 2 - 0.5, D / 2 - 0.5, 0.9], [-W / 2 + 0.55, -D / 2 + 0.6, 0.75]]) {
       g.add(contact(cs, cs, cx, cz, 0.6));
     }
     g.add(contact(0.9, 1.9, -W / 2 + 0.3, -D / 2 + 4.4, 0.6));
     g.add(plant(-W / 2 + 0.55, D / 2 - 0.55, 1.3, 31, own));
-    g.add(plant(W / 2 - 0.55, -D / 2 + 0.6, 1.1, 47, own));
+    g.add(plant(W / 2 - 0.5, D / 2 - 0.5, 1.1, 47, own));
     g.add(plant(-W / 2 + 0.55, -D / 2 + 0.6, 0.9, 53, own));
 
     // Dust in the sunbeams: one Points draw, drifting upward.
@@ -743,7 +792,99 @@
     });
   }
 
-  function bookshelf(x, z) {
+  // The way in and out: it swings open for whoever comes near, and clicking it
+  // hires someone.
+  const DOOR_IN = 1.0; // from the right wall
+  function buildDoor(x, D) {
+    const g = new THREE.Group();
+    const frame = std(0x3a2a20, 0.55, 0.05);
+    for (const [w, h, px, py] of [[0.08, 2.19, -0.5, 1.095], [0.08, 2.19, 0.5, 1.095], [1.08, 0.08, 0, 2.17]]) {
+      const m = mesh(rbox(w, h, 0.28, 0.012), frame);
+      m.position.set(px, py, -0.11);
+      g.add(m);
+    }
+    // The hallway behind: dark, so the opening reads as depth.
+    const hall = new THREE.Mesh(own(new THREE.PlaneGeometry(0.96, 2.13)), own(new THREE.MeshBasicMaterial({ color: 0x14161c })));
+    hall.position.set(0, 1.065, -0.6);
+    const hallFloor = mesh(own(new THREE.PlaneGeometry(0.96, 0.6)), std(0x2b2622, 0.9, 0), { cast: false });
+    hallFloor.rotation.x = -Math.PI / 2;
+    hallFloor.position.set(0, 0.004, -0.3);
+    g.add(hall, hallFloor);
+    const leaf = new THREE.Group();
+    const slab = mesh(rbox(0.9, 2.1, 0.045, 0.012), std(0x7a4a2c, 0.5, 0.02));
+    slab.position.set(0.45, 1.055, 0);
+    const pane = new THREE.Mesh(rbox(0.5, 0.8, 0.05, 0.01), LIB.mat.glass);
+    pane.position.set(0.45, 1.5, 0);
+    const knob = mesh(sphere(0.032, 16, 12), std(0xc9a14a, 0.25, 0.95));
+    knob.position.set(0.81, 1.02, 0.05);
+    leaf.add(slab, pane, knob);
+    leaf.position.set(-0.46, 0, -0.03);
+    g.add(leaf);
+    const hit = new THREE.Mesh(own(new THREE.BoxGeometry(1, 2.15, 0.2)), cached(matCache, 'hitmat', () => new THREE.MeshBasicMaterial({ visible: false })));
+    hit.position.y = 1.07;
+    hit.userData.pick = DOOR;
+    g.add(hit);
+    g.position.set(x, 0, -D / 2);
+    room.door = { leaf, hit, open: 0 };
+    return g;
+  }
+  const door = () => ({ x: room.W / 2 - DOOR_IN, z: -room.D / 2 + 0.55 });
+  const outside = () => ({ x: room.W / 2 - DOOR_IN, z: -room.D / 2 - 0.35 });
+  function updateDoor(dt) {
+    if (!room.door) return;
+    const d = door();
+    let near = false;
+    const check = (h) => {
+      if (h && h.state === 'up' && Math.hypot(h.pos.x - d.x, h.pos.z - d.z) < 1.3) near = true;
+    };
+    for (const s of stations.values()) {
+      check(s.human);
+      for (const h of s.helpers.values()) check(h.human);
+    }
+    for (const o of leavers) check(o.h);
+    room.door.open = damp(room.door.open, near ? 1 : 0, near ? 7 : 3, dt);
+    room.door.leaf.rotation.y = -room.door.open * 1.75; // swings into the room
+  }
+
+  const COOLER = 3.72; // from the left wall: between the limits and the first window
+  function waterCooler() {
+    const g = new THREE.Group();
+    const white = std(0xe9ecef, 0.35, 0.05);
+    const body = mesh(rbox(0.32, 0.98, 0.32, 0.03), white);
+    body.position.y = 0.49;
+    const bay = mesh(rbox(0.22, 0.2, 0.02, 0.01), LIB.mat.plasticDark);
+    bay.position.set(0, 0.78, 0.155);
+    const tray = mesh(rbox(0.2, 0.015, 0.09, 0.005), LIB.mat.metal);
+    tray.position.set(0, 0.69, 0.19);
+    g.add(body, bay, tray);
+    [[-0.05, 0x3f86d8], [0.05, 0xd8573d]].forEach(([x, c]) => {
+      const tap = mesh(rbox(0.026, 0.04, 0.05, 0.008), std(c, 0.4, 0.1));
+      tap.position.set(x, 0.855, 0.18);
+      g.add(tap);
+    });
+    const water = own(new THREE.MeshPhysicalMaterial({ color: 0x8cc8ee, transparent: true, opacity: 0.5, roughness: 0.05, clearcoat: 1, depthWrite: false }));
+    const jug = new THREE.Mesh(cyl(0.135, 0.135, 0.3, 28), water);
+    jug.position.y = 1.19;
+    const neck = new THREE.Mesh(cyl(0.135, 0.05, 0.07, 28), water);
+    neck.position.y = 1.005;
+    const cap = mesh(cyl(0.12, 0.135, 0.03, 28), water, { cast: false });
+    cap.position.y = 1.355;
+    g.add(jug, neck, cap);
+    return g;
+  }
+  // One book per memory. A full bookcase gets another beside it, up to three.
+  const SHELVES = 3;
+  function fillShelf() {
+    if (!room.shelves || !room.shelves.length) return;
+    let n = st.memories ? st.memories.reduce((a, s) => a + s.items.length + (s.more || 0), 0) : room.shelves[0].max;
+    room.shelves.forEach((u, i) => {
+      u.group.visible = i === 0 || n > 0;
+      u.books.count = Math.min(u.max, n);
+      n = Math.max(0, n - u.max);
+    });
+  }
+  const shelvesUp = () => (room.shelves || []).filter((u) => u.group.visible).length || 1;
+  function bookshelf(x, z, index) {
     const g = new THREE.Group();
     const wood = own(new THREE.MeshStandardMaterial({ color: 0x6b4a33, roughness: 0.6 }));
     for (const pz of [-0.62, 0.62]) {
@@ -765,7 +906,7 @@
     const books = new THREE.InstancedMesh(rbox(1, 1, 1, 0.04, 2), own(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 })), count);
     books.castShadow = true;
     books.receiveShadow = true;
-    const r = rng(77);
+    const r = rng(77 + (index || 0) * 13);
     const m4 = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const axis = new THREE.Vector3(1, 0, 0);
@@ -785,7 +926,11 @@
         i++;
       }
     }
-    books.count = i;
+    const shelfHit = new THREE.Mesh(own(new THREE.BoxGeometry(0.5, 2.15, 1.35)), cached(matCache, 'hitmat', () => new THREE.MeshBasicMaterial({ visible: false })));
+    shelfHit.position.y = 1.07;
+    shelfHit.userData.pick = SHELF;
+    g.add(shelfHit);
+    room.shelves.push({ group: g, books, max: i, hit: shelfHit });
     books.instanceMatrix.needsUpdate = true;
     if (books.instanceColor) books.instanceColor.needsUpdate = true;
     own(books);
@@ -873,7 +1018,7 @@
     pillow.rotation.z = 0.2;
     sofa.add(seat, backr, armL, armR, c1, c2, pillow);
     sofa.position.set(0, 0, 0.9);
-    g.add(contact(3.1, 1.6, 0, 0.9, 0.6), contact(1.6, 1.0, 0, -0.35, 0.35), contact(0.7, 0.7, 1.4, 1.0, 0.5));
+    g.add(contact(3.1, 1.6, 0, 0.9, 0.6), contact(1.6, 1.0, 0, -0.72, 0.35), contact(0.7, 0.7, 1.4, 1.0, 0.5));
     g.add(sofa);
     const table = new THREE.Group();
     const ttop = mesh(rbox(1.1, 0.05, 0.6, 0.02), LIB.mat.desk);
@@ -889,7 +1034,7 @@
     const cup = mug();
     cup.position.set(0.25, 0.445, 0.05);
     table.add(book, cup);
-    table.position.set(0, 0, -0.35);
+    table.position.set(0, 0, -0.72); // room for knees, and to walk in front of the sofa
     g.add(table);
     const fl = new THREE.Group();
     const flBase = mesh(cyl(0.18, 0.2, 0.04, 24), LIB.mat.darkMetal);
@@ -903,6 +1048,11 @@
     fl.position.set(1.4, 0, 1.0);
     g.add(fl);
     g.position.set(x, 0, z);
+    const lampHit = new THREE.Mesh(own(new THREE.CylinderGeometry(0.22, 0.12, 1.7, 10)), cached(matCache, 'hitmat', () => new THREE.MeshBasicMaterial({ visible: false })));
+    lampHit.position.set(1.4, 0.85, 1.0);
+    lampHit.userData.pick = LAMP;
+    g.add(lampHit);
+    room.lamp = lampHit;
     return g;
   }
 
@@ -983,12 +1133,13 @@
       b.add(tune, 'bloomThreshold', 0, 1, 0.005).name(tr('office.tune.threshold'));
       b.add(tune, 'bloomRadius', 0, 1, 0.01).name(tr('office.tune.radius'));
       gui.add({ reset: () => { Object.assign(tune, TUNE_DEFAULT); gui.controllersRecursive().forEach((c) => c.updateDisplay()); } }, 'reset').name(tr('office.tune.reset'));
-      gui.close(); // collapsed by default: a title bar until you open it
+      gui.hide(); // out of the way of the conversation until G asks for it
     }
   }
   function toggleTuning() {
     if (!gui) return buildTuning();
     gui.show(gui._hidden);
+    gui.open();
   }
 
   // 0 = night, 1 = day; eased so the toggle is a dusk, not a light switch.
@@ -999,6 +1150,65 @@
     moon: new THREE.Color(0x9db4ff),
     sun: new THREE.Color(0xfff0d8),
   };
+  // ---- easter eggs ---------------------------------------------------------------
+  // Nothing here touches a session. Some pet, a clock with a temper, a lamp that
+  // works, Friday evenings, and an old code from the arcades.
+  function strokePet(id) {
+    const at = id.indexOf(':');
+    const s = stations.get(id.slice(at + 1));
+    const p = s && s.pets && s.pets.get(id.slice(0, at));
+    if (!p || !p.root) return;
+    burstAt(p.root.position.clone().setY(0.6), 0xff6f91, 12);
+    if (!st.calm) p.lap(L, room.W, room.D, blocks());
+  }
+  let pokes = 0;
+  let pokedAt = 0;
+  function pokeClock() {
+    pokes = Date.now() - pokedAt < 1500 ? pokes + 1 : 1;
+    pokedAt = Date.now();
+    if (pokes < 5) return;
+    pokes = 0;
+    if (!st.calm) room.clock.spin = 1;
+    flash(tr('office.egg.clock'));
+  }
+  const CODE = 'ArrowUp ArrowUp ArrowDown ArrowDown ArrowLeft ArrowRight ArrowLeft ArrowRight b a';
+  let typed = [];
+  function codeKey(key) {
+    typed = typed.concat(key.length === 1 ? key.toLowerCase() : key).slice(-10);
+    if (typed.join(' ') !== CODE) return false;
+    typed = [];
+    startParty();
+    return true;
+  }
+  let partyEnd = 0;
+  function startParty() {
+    if (st.panel) openPanel(st.panel);
+    focus(null);
+    frameAll(false);
+    flash(tr('office.egg.party'));
+    if (st.calm || !scene3) return;
+    partyEnd = Date.now() + 14000;
+    // Whoever can leave the desk gets up and waves.
+    for (const s of stations.values()) {
+      sendTo(s, spot(s, { x: 0.3, z: 1.7 }), { face: { x: camera.position.x, z: camera.position.z }, act: 'wave', stay: 9 });
+    }
+  }
+  const partyC = new THREE.Color();
+  let partyBeat = 0;
+  function updateParty(dt, t) {
+    const on = Date.now() < partyEnd;
+    if (!on) return void lights.interior.color.setHex(0xffd29a);
+    // Slow colour turns, never a strobe.
+    lights.interior.color.copy(partyC.setHSL((t * 0.12) % 1, 0.85, 0.6));
+    lights.interior.intensity = 11;
+    lights.sun.intensity *= 0.35;
+    partyBeat -= dt;
+    if (partyBeat > 0) return;
+    partyBeat = 0.5;
+    const W = room.W - 3;
+    burstAt(new THREE.Vector3((Math.random() - 0.5) * W, 2.4, (Math.random() - 0.5) * (room.D - 3)), partyC.setHSL(Math.random(), 0.9, 0.6).getHex(), 14);
+  }
+
   function updateDayNight(dt) {
     sky.k = damp(sky.k, st.day ? 1 : 0, 2.2, dt);
     const k = sky.k;
@@ -1036,12 +1246,79 @@
 
   function screenCanvas() {
     const c = document.createElement('canvas');
-    c.width = 320;
-    c.height = 200;
+    c.width = 512;
+    c.height = 320;
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace;
     t.anisotropy = maxAniso || 4;
     return { c, ctx: c.getContext('2d'), tex: t };
+  }
+
+  // The context, as sand: what is left sits in the top bulb, what was used piles
+  // up below. Cones scale by the cube root, so the volume is the real fraction.
+  function buildHourglass(owned) {
+    const g = new THREE.Group();
+    const wood = std(0x6b3f26, 0.45, 0.05);
+    for (const y of [0.012, 0.268]) {
+      const m = mesh(cyl(0.068, 0.072, 0.022, 28), wood);
+      m.position.y = y;
+      g.add(m);
+    }
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2 + 0.5;
+      const m = mesh(cyl(0.006, 0.006, 0.25, 8), std(0xb98a3a, 0.3, 0.9));
+      m.position.set(Math.sin(a) * 0.058, 0.14, Math.cos(a) * 0.058);
+      g.add(m);
+    }
+    const glassGeo = cached(geoCache, 'hourglass', () => {
+      const pts = [];
+      for (let i = 0; i <= 24; i++) {
+        const y = -0.115 + (0.23 * i) / 24;
+        pts.push(new THREE.Vector2(0.006 + 0.046 * Math.pow(Math.abs(y) / 0.115, 0.75), y));
+      }
+      return new THREE.LatheGeometry(pts, 28);
+    });
+    const glass = new THREE.Mesh(
+      glassGeo,
+      cached(matCache, 'hourglass', () => new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: 0.22, roughness: 0.04, metalness: 0, clearcoat: 1, side: THREE.DoubleSide, depthWrite: false }))
+    );
+    glass.position.y = 0.14;
+    glass.renderOrder = 2;
+    const mat = new THREE.MeshStandardMaterial({ color: 0xe0b060, emissive: 0xe0b060, emissiveIntensity: 0.25, roughness: 0.95 });
+    owned.push(mat);
+    // Apex at the origin, opening upward / base at the origin, rising to a point.
+    const topGeo = cached(geoCache, 'sandtop', () => new THREE.ConeGeometry(0.044, 0.1, 24).rotateX(Math.PI).translate(0, 0.05, 0));
+    const botGeo = cached(geoCache, 'sandbot', () => new THREE.ConeGeometry(0.046, 0.09, 24).translate(0, 0.045, 0));
+    const top = new THREE.Mesh(topGeo, mat);
+    top.position.y = 0.146;
+    const bot = new THREE.Mesh(botGeo, mat);
+    bot.position.y = 0.027;
+    const stream = new THREE.Mesh(cyl(0.0022, 0.0022, 0.11, 6), mat);
+    stream.position.y = 0.085;
+    g.add(top, bot, stream, glass);
+    g.scale.setScalar(1.25);
+    return { group: g, top, bot, stream, mat, used: -1, pct: -1, flip: 0 };
+  }
+  function updateHourglass(hg, d, busy, dt) {
+    const pct = d && d.window ? d.pct : 0;
+    // The context shrank: it was compacted or cleared, and the glass is turned.
+    if (hg.pct >= 0 && hg.pct - pct > 20) hg.flip = 1;
+    hg.pct = pct;
+    const used = pct / 100;
+    hg.used = hg.used < 0 ? used : damp(hg.used, used, 2, dt);
+    const cone = (m, x) => {
+      m.visible = x > 0.004;
+      m.scale.setScalar(Math.max(0.05, Math.cbrt(x)));
+    };
+    cone(hg.top, 1 - hg.used);
+    cone(hg.bot, hg.used);
+    hg.stream.visible = busy && hg.used < 0.995;
+    hg.mat.color.setHex(pct >= 85 ? 0xff5d4a : pct >= 60 ? 0xf0a03c : 0xe3c07a);
+    hg.mat.emissive.copy(hg.mat.color);
+    hg.flip = Math.max(0, hg.flip - dt / 0.9);
+    const e = hg.flip * hg.flip * (3 - 2 * hg.flip);
+    hg.group.rotation.z = st.calm ? 0 : e * Math.PI;
+    hg.group.position.y = 0.78 + (st.calm ? 0 : Math.sin(e * Math.PI) * 0.22);
   }
 
   function buildDesk(key, owned) {
@@ -1076,6 +1353,9 @@
     mouse.position.set(0.34, 0.79, 0.12);
     g.add(kb, mouse);
     const r = L.hash(key);
+    const hg = buildHourglass(owned);
+    hg.group.position.set(0.62, 0.78, 0.16);
+    g.add(hg.group);
     if (r > 0.35) {
       const m = mug();
       m.position.set(-0.6, 0.78, 0.05);
@@ -1096,7 +1376,7 @@
     lamp.add(cord, shade, bulb);
     lamp.position.set(0, H - 1.15, 0);
     g.add(lamp);
-    return { group: g, screen: scr, screenMat };
+    return { hourglass: hg, group: g, screen: scr, screenMat };
   }
 
   function buildChair() {
@@ -1347,17 +1627,20 @@
     const desk = buildDesk(s0.key, owned);
     group.add(desk.group);
     const chair = buildChair();
-    chair.position.set(0, 0, 0.72);
-    group.add(chair, contact(2.3, 1.4, 0, 0, 0.5), contact(1.1, 1.1, 0, 0.72, 0.55));
+    // The rigged people sit closer: their real arms have to reach the keyboard.
+    const seatZ = realPeople() ? 0.58 : 0.72;
+    chair.position.set(0, 0, seatZ);
+    group.add(chair, contact(2.3, 1.4, 0, 0, 0.5), contact(1.1, 1.1, 0, seatZ, 0.55));
     const look = L.lookFor(s0.key);
     const person = buildPerson(look, 1);
     const seat = new THREE.Group();
-    seat.position.set(0, 0, 0.72);
+    seat.position.set(0, 0, seatZ);
     seat.add(person.root);
+    person.root.visible = !realPeople();
     group.add(seat);
     // Selection ring on the floor, under the chair.
     const ringMat = new THREE.MeshStandardMaterial({ color: 0xff8a5c, emissive: 0xff8a5c, emissiveIntensity: 0, transparent: true, opacity: 0, roughness: 0.4, depthWrite: false });
-    const ring = new THREE.Mesh(cached(geoCache, 'selring', () => new THREE.RingGeometry(0.62, 0.72, 48)), ringMat);
+    const ring = new THREE.Mesh(cached(geoCache, 'selring', () => new THREE.RingGeometry(0.62, 0.655, 64)), ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(0, 0.012, 0.7);
     group.add(ring);
@@ -1383,7 +1666,7 @@
     group.scale.setScalar(0.001);
     scene3.add(group);
     const s = {
-      key: s0.key, kind: s0.kind, group, desk, person, ring, hit, bubble, point, owned,
+      key: s0.key, kind: s0.kind, group, desk, person, human: null, seatZ, stroll: 20 + Math.random() * 50, say: null, ring, hit, bubble, point, owned,
       helpers: new Map(),
       label: makeLabel(),
       grow: 0,
@@ -1397,13 +1680,244 @@
       placed: false,
     };
     stations.set(s0.key, s);
+    bringHuman(s, s0.key, 1, () => stations.get(s0.key) === s);
     return s;
+  }
+
+  // ---- the rigged people --------------------------------------------------------
+  // They live in the room, not in their desk's group: they get up and leave it.
+  // The drawn figure stays hidden underneath and only shows if a model fails.
+  const realPeople = () => !!people && st.quality !== 'low';
+  const drawn = (o) => o.human || o.person; // whoever is visible has the head to follow
+  function bringHuman(o, key, scale, still, owner) {
+    if (!realPeople()) return;
+    const cast = st.cast && st.cast[key] != null ? st.cast[key] : Math.floor(L.hash(key) * 10) % 10;
+    const props = {
+      cup: mesh(cyl(0.032, 0.026, 0.085, 18), LIB.mat.mug),
+      book: mesh(rbox(0.17, 0.035, 0.23, 0.008), std(0x9c3b2a, 0.7, 0)),
+    };
+    props.cup.visible = props.book.visible = false;
+    people.create(cast, scale, props).then(
+      (h) => {
+        if (!still()) return h.dispose();
+        o.human = h;
+        o.person.root.visible = false;
+        // They can be clicked wherever they have walked to.
+        h.hit = new THREE.Mesh(cached(geoCache, 'bodyhit', () => new THREE.CylinderGeometry(0.3, 0.3, 1.75, 10).translate(0, 0.88, 0)), cached(matCache, 'hitmat', () => new THREE.MeshBasicMaterial({ visible: false })));
+        h.hit.userData.pick = owner || key;
+        h.root.add(h.hit);
+        scene3.add(h.root, props.cup, props.book);
+        if (o.arriving) {
+          o.arriving = false;
+          const path = L.findPath(room.W, room.D, blocks(), door(), spot(o, EXIT));
+          if (path.length > 1 && !st.calm) h.enter([outside(), ...path]);
+        }
+      },
+      () => {
+        o.person.root.visible = true;
+      }
+    );
+  }
+  const EXIT = { x: -0.74, z: 0.95 }; // where someone stands up to, beside the chair
+  function spot(s, local) {
+    const c = Math.cos(s.rotY);
+    const n = Math.sin(s.rotY);
+    return { x: s.target.x + local.x * c + local.z * n, z: s.target.z - local.x * n + local.z * c };
+  }
+  // What people walk around: desks with their chairs, the lounge, the shelf.
+  function blocks() {
+    const { W, D } = room;
+    const out = [
+      { x: -W / 2 + 0.3, z: -D / 2 + 4.4 + (shelvesUp() - 1) * 0.655, w: 0.5, d: 1.4 + (shelvesUp() - 1) * 1.31 },
+      { x: -W / 2 + 2.1, z: D / 2 - 1.7, w: 2.5, d: 0.9 },
+      { x: -W / 2 + 2.1, z: D / 2 - 3.32, w: 1.1, d: 0.6 },
+      { x: -W / 2 + 3.5, z: D / 2 - 1.6, w: 0.4, d: 0.4 },
+      { x: -W / 2 + COOLER, z: -D / 2 + 0.24, w: 0.34, d: 0.4 },
+      { x: -W / 2 + 0.55, z: D / 2 - 0.55, w: 0.6, d: 0.6 },
+      { x: W / 2 - 0.5, z: D / 2 - 0.5, w: 0.6, d: 0.6 },
+      { x: -W / 2 + 0.55, z: -D / 2 + 0.6, w: 0.5, d: 0.5 },
+    ];
+    for (const s of stations.values()) {
+      const c = spot(s, { x: 0, z: s.seatZ });
+      out.push({ x: s.target.x, z: s.target.z, w: 1.75, d: 0.9 }, { x: c.x, z: c.z, w: 0.5, d: 0.5 });
+      for (const h of s.helpers.values()) {
+        if (h.leaving) continue;
+        const p = spot(s, { x: h.group.position.x, z: h.group.position.z });
+        const q = spot(s, { x: h.group.position.x, z: h.group.position.z - 0.46 });
+        out.push({ x: p.x, z: p.z, w: 0.4, d: 0.4 }, { x: q.x, z: q.z, w: 0.62, d: 0.5 });
+      }
+    }
+    return out;
+  }
+  // Send someone across the room and back to their chair.
+  function sendTo(s, to, trip) {
+    if (!s.human || st.calm || s.human.trip || s.pose === 'waiting') return false;
+    const from = spot(s, EXIT);
+    const out = L.findPath(room.W, room.D, blocks(), from, to);
+    if (out.length < 1) return false;
+    return s.human.go({ ...trip, out, back: out.slice().reverse().concat([from]) });
+  }
+  // A quiet office is not a still one: now and then someone with nothing to do
+  // stretches their legs — to the board, the books, the window, the sofa.
+  function stroll(s, dt) {
+    if (s.pose !== 'idle' || !s.human || s.human.trip) return;
+    s.stroll -= dt;
+    if (s.stroll > 0) return;
+    s.stroll = 45 + Math.random() * 70;
+    for (const o of stations.values()) if (o !== s && o.human && o.human.trip) return;
+    const { W, D } = room;
+    const sofaZ = D / 2 - 1.74;
+    const cx = -W / 2 + COOLER;
+    const sofa = (x) => ({
+      to: { x, z: sofaZ - 0.72 },
+      trip: { seat: { x, z: sofaZ, heading: Math.PI }, stay: 25 + Math.random() * 30 },
+    });
+    const stand = (x, z, fx, fz, more) => ({ to: { x, z }, trip: { face: { x: fx, z: fz }, act: 'stand', stay: 5 + Math.random() * 4, ...more } });
+    const water = () => stand(cx, -D / 2 + 0.86, cx, -D / 2, { act: 'drink', stay: 9 });
+    const places = [
+      sofa(-W / 2 + 1.63),
+      sofa(-W / 2 + 2.57),
+      water(),
+      water(),
+      stand(-W / 2 + 1.1, -D / 2 + 2.2, -W / 2, -D / 2 + 2.2),
+      stand(-W / 2 + 1.1, -D / 2 + 4.4, -W / 2, -D / 2 + 4.4),
+    ];
+    const p = places[Math.floor(Math.random() * places.length)];
+    sendTo(s, p.to, p.trip);
+  }
+  // Errands that mean something: tasks changed, so to the board; a memory was
+  // read or written, so to the shelf, book in hand.
+  function toBoard(s, text) {
+    if (Date.now() - (s.boardAt || 0) < 25000) return;
+    const { W, D } = room;
+    const lane = ((Math.floor(s.seed) % 3) - 1) * 0.6;
+    const ok = sendTo(s, { x: -W / 2 + 1.05, z: -D / 2 + 2.2 + lane }, {
+      face: { x: -W / 2, z: -D / 2 + 2.2 + lane }, act: 'talk', stay: 4,
+      onArrive: () => (s.say = { text, until: Date.now() + 4000 }),
+    });
+    if (ok) s.boardAt = Date.now();
+  }
+  function toShelf(s, text) {
+    const { W, D } = room;
+    const z = -D / 2 + 4.4 + Math.floor(Math.random() * shelvesUp()) * 1.31;
+    sendTo(s, { x: -W / 2 + 0.98, z }, {
+      face: { x: -W / 2, z }, act: 'read', stay: 5.5,
+      onArrive: () => (s.say = { text, until: Date.now() + 5500 }),
+    });
+  }
+  // Whoever is dismissed, or whose session ended, walks out of the door.
+  const leavers = new Set();
+  function walkOut(s) {
+    const h = s.human;
+    if (!h || st.calm || leavers.size > 5) return;
+    const path = L.findPath(room.W, room.D, blocks(), { x: h.pos.x, z: h.pos.z }, door());
+    if (path.length < 2) return;
+    s.human = null; // no longer the desk's to dispose of
+    const o = { h, fade: 1, gone: false };
+    leavers.add(o);
+    h.leave(path.concat(outside()), () => (o.gone = true));
+  }
+  function updateLeavers(dt, t) {
+    for (const o of leavers) {
+      const at = { x: o.h.pos.x, z: o.h.pos.z, heading: o.h.heading };
+      if (!o.gone) o.h.update(dt, t, { seat: at, exit: at, pose: 'waiting', look: camera.position, hands: null, busy: false, calm: false });
+      else o.fade -= dt * 2.5;
+      o.h.root.scale.setScalar(Math.max(0.001, o.fade));
+      if (o.fade <= 0) {
+        o.h.dispose();
+        leavers.delete(o);
+      }
+    }
+  }
+  // Pets: asked for from someone's panel, kept beside their chair.
+  function syncPets(s) {
+    if (!realPeople()) return;
+    const want = st.pets[s.key] || [];
+    s.pets = s.pets || new Map();
+    for (const [coat, p] of s.pets) {
+      if (want.includes(coat)) continue;
+      if (p.root) p.dispose();
+      s.pets.delete(coat);
+    }
+    want.forEach((coat) => {
+      if (s.pets.has(coat)) return;
+      const holder = {};
+      s.pets.set(coat, holder);
+      people.pet(coat).then(
+        (p) => {
+          if (stations.get(s.key) !== s || s.pets.get(coat) !== holder) return p.dispose();
+          s.pets.set(coat, p);
+          p.hit = new THREE.Mesh(cached(geoCache, 'pethit', () => new THREE.BoxGeometry(0.4, 0.5, 0.8).translate(0, 0.25, 0)), cached(matCache, 'hitmat', () => new THREE.MeshBasicMaterial({ visible: false })));
+          p.hit.userData.pick = `@pet:${coat}:${s.key}`;
+          p.root.add(p.hit);
+          scene3.add(p.root);
+        },
+        () => s.pets.delete(coat)
+      );
+    });
+  }
+  function updatePets(s, dt) {
+    if (!s.pets) return;
+    let i = 0;
+    for (const p of s.pets.values()) {
+      const n = i++;
+      if (!p.root) continue;
+      const h = s.human;
+      const away = h && h.trip;
+      const goal = away
+        ? { x: h.pos.x - Math.sin(h.heading + n - 0.5) * 0.75, z: h.pos.z - Math.cos(h.heading + n - 0.5) * 0.75 }
+        : spot(s, { x: 0.62 - n * 0.62, z: 1.5 });
+      p.update(st.calm ? dt * 0.3 : dt, goal, (a, b) => L.findPath(room.W, room.D, blocks(), a, b).slice(1));
+      p.root.scale.setScalar(Math.max(0.001, Math.min(1, s.grow)));
+    }
+  }
+  const tmpL = new THREE.Vector3();
+  const tmpR = new THREE.Vector3();
+  function updateHuman(s, dt, t) {
+    const at = spot(s, { x: 0, z: s.seatZ });
+    if (s.pose === 'waiting' && s.human.trip) s.human.recall();
+    s.group.updateMatrixWorld();
+    s.human.root.scale.setScalar(Math.max(0.001, Math.min(1, s.grow * 1.4)));
+    s.human.update(dt, t, {
+      // The desk glides when it is moved; its owner stays on the chair.
+      seat: { x: at.x + s.group.position.x - s.target.x, z: at.z + s.group.position.z - s.target.z, heading: s.group.rotation.y + Math.PI },
+      exit: spot(s, EXIT),
+      pose: s.pose,
+      look: camera.position,
+      busy: s.pose === 'typing',
+      calm: st.calm,
+      hands: s.pose === 'idle' ? null : {
+        L: s.group.localToWorld(tmpL.set(-0.13, 0.835, 0.2)),
+        R: s.group.localToWorld(tmpR.set(0.13, 0.835, 0.2)),
+      },
+    });
+    stroll(s, dt);
+  }
+  function updateHelper(s, h, dt, t) {
+    h.group.updateMatrixWorld(true);
+    const p = h.group.getWorldPosition(new THREE.Vector3());
+    const ry = s.group.rotation.y + h.group.rotation.y;
+    h.human.root.scale.setScalar(h.leaving ? Math.max(0.001, h.fade) : Math.max(0.001, h.grow));
+    h.human.update(dt, t, {
+      seat: { x: p.x, z: p.z, heading: ry + Math.PI },
+      exit: { x: p.x + Math.sin(ry) * 0.5, z: p.z + Math.cos(ry) * 0.5 },
+      pose: 'laptop',
+      look: camera.position,
+      busy: true,
+      calm: st.calm,
+      hands: {
+        L: h.group.localToWorld(tmpL.set(-0.09, 0.795, -0.3)),
+        R: h.group.localToWorld(tmpR.set(0.09, 0.795, -0.3)),
+      },
+    });
   }
 
   function disposeStation(s) {
     scene3.remove(s.group);
     for (const h of s.helpers.values()) disposeHelper(s, h);
     s.helpers.clear();
+    if (s.human) s.human.dispose();
+    for (const p of s.pets ? s.pets.values() : []) if (p.root) p.dispose();
     s.desk.screen.tex.dispose();
     s.desk.screenMat.dispose();
     s.ring.material.dispose();
@@ -1413,12 +1927,45 @@
     s.label.remove();
   }
 
+  // Every helper's laptop shows the same editor: too small to read, never blank.
+  function laptopScreen() {
+    return canvasTex(160, 100, (ctx, w, h) => {
+      ctx.fillStyle = '#121826';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#222b42';
+      ctx.fillRect(0, 0, w, 10);
+      ctx.fillRect(0, 10, 26, h);
+      const r = rng(5);
+      for (let i = 0; i < 12; i++) {
+        let x = 32 + Math.floor(r() * 3) * 8;
+        for (let k = 0; k < 3; k++) {
+          const len = 8 + r() * 26;
+          ctx.fillStyle = VERB_COLOR[Math.floor(r() * VERB_COLOR.length)];
+          ctx.fillRect(x, 16 + i * 7, len, 3);
+          x += len + 4;
+        }
+      }
+    });
+  }
   function syncHelpers(s) {
     if (s.kind !== 'session') return;
     const seats = L.helperSeats(s.data.agents);
     const keep = new Set(seats.map((x) => x.agent.id));
     for (const [id, h] of s.helpers) {
+      if (h.leaving) continue;
       if (!keep.has(id)) {
+        // Done: they get up and report back before they go.
+        if (h.human && !h.human.trip && !st.calm && h.grow >= 1) {
+          const to = spot(s, { x: Math.sign(h.group.position.x) * 0.8, z: 1.2 });
+          const from = spot(s, { x: h.group.position.x, z: h.group.position.z });
+          const out = L.findPath(room.W, room.D, blocks(), from, to);
+          const exitPath = L.findPath(room.W, room.D, blocks(), to, door());
+          h.leaving = true;
+          h.fade = 1;
+          h.label.style.display = 'none';
+          h.say = { text: tr('office.say.done'), until: Infinity };
+          if (out.length && exitPath.length && h.human.go({ out, back: exitPath.concat(outside()), face: { x: s.target.x, z: s.target.z }, act: 'talk', stay: 3, onArrive: () => { h.say.until = Date.now() + 3000; }, onEnd: () => { h.gone = true; } })) continue;
+        }
         burstAt(h.group.getWorldPosition(tmpV).clone().setY(1.0), 0x4ee08f, 16);
         disposeHelper(s, h);
         s.helpers.delete(id);
@@ -1434,29 +1981,41 @@
         look.style = 3;
         look.shirt = [0x2f9fb8, 0x8a5cd8, 0x3fae7c, 0xe2a23b, 0xd84f8a][Math.floor(L.hash(agent.type || 'x') * 5) % 5];
         const person = buildPerson(look, 0.86);
+        const lap = new THREE.Group();
         person.root.position.y = 0.02;
+        person.root.visible = !realPeople();
         const laptop = new THREE.Group();
         const lb = mesh(rbox(0.32, 0.018, 0.22, 0.008), LIB.mat.metal);
         const ls = new THREE.Mesh(
           rbox(0.32, 0.2, 0.012, 0.006),
-          cached(matCache, 'laptopscreen', () => new THREE.MeshStandardMaterial({ color: 0x05080a, emissive: 0x7fe3ff, emissiveIntensity: 0.9, roughness: 0.2 }))
+          cached(matCache, 'laptopscreen', () => new THREE.MeshStandardMaterial({ color: 0x05080a, emissive: 0xffffff, emissiveMap: laptopScreen(), emissiveIntensity: 1, roughness: 0.2 }))
         );
-        ls.position.set(0, 0.1, -0.1);
-        ls.rotation.x = 0.25;
+        ls.position.set(0, 0.1, -0.12);
+        ls.rotation.x = -0.25; // leans away from the sitter
         laptop.add(lb, ls);
-        laptop.position.set(0, 0.7, -0.3);
-        person.root.add(laptop);
-        g.add(person.root);
+        laptop.position.set(0, 0.745, -0.44);
+        // A table of their own, so nobody types on their knees.
+        const tt = mesh(rbox(0.62, 0.035, 0.46, 0.014), LIB.mat.desk);
+        tt.position.set(0, 0.718, -0.46);
+        lap.add(tt, contact(0.9, 0.7, 0, -0.46, 0.4));
+        for (const lx of [-0.27, 0.27]) {
+          const leg = mesh(rbox(0.03, 0.7, 0.38, 0.01), LIB.mat.darkMetal);
+          leg.position.set(lx, 0.35, -0.46);
+          lap.add(leg);
+        }
+        lap.add(laptop);
+        g.add(person.root, lap);
         g.position.set(seat.x, 0, seat.z);
         g.rotation.y = seat.rotY;
         g.scale.setScalar(0.001);
         s.group.add(g);
         h = {
-          group: g, person, grow: 0, agent,
+          group: g, person, human: null, name: nameOf('agent:' + agent.id), leaving: false, fade: 1, gone: false, say: null, grow: 0, agent,
           label: makeLabel('helper'),
           seed: L.hash(agent.id) * 10,
         };
         s.helpers.set(agent.id, h);
+        bringHuman(h, 'agent:' + agent.id, 0.95, () => s.helpers.get(agent.id) === h, s.key);
         burstAt(s.group.position.clone().setY(1.2), 0x7fe3ff, 18);
       }
       h.agent = agent;
@@ -1464,6 +2023,7 @@
   }
 
   function disposeHelper(s, h) {
+    if (h.human) h.human.dispose();
     s.group.remove(h.group);
     h.label.remove();
   }
@@ -1471,173 +2031,240 @@
   // ---- monitor screens ------------------------------------------------------
   // Drawn into a canvas a few times a second while something is happening. What
   // is on screen matches what the session is doing.
+  // What a monitor shows is the session itself: its title, what it is doing right
+  // now, the last things it did, how far its tasks are — or the question.
+  const MONO = 'ui-monospace, Menlo, Consolas, monospace';
+  const SANS = '-apple-system, system-ui, "Segoe UI", sans-serif';
+  function wrap(ctx, text, x, y, maxW, lh, lines) {
+    const words = String(text).split(/\s+/);
+    let line = '';
+    let n = 0;
+    for (let i = 0; i < words.length; i++) {
+      const next = line ? line + ' ' + words[i] : words[i];
+      if (line && ctx.measureText(next).width > maxW) {
+        n++;
+        if (n === lines) return void ctx.fillText(line.slice(0, -1) + '…', x, y);
+        ctx.fillText(line, x, y);
+        y += lh;
+        line = words[i];
+      } else line = next;
+    }
+    if (line) ctx.fillText(line, x, y, maxW);
+  }
+  const VERB_COLOR = ['#79c0ff', '#d2a8ff', '#7ee787', '#ffa657', '#a5d6ff', '#ff9d8a'];
   function drawScreen(s, t) {
     const { ctx, c, tex } = s.desk.screen;
-    const d = s.data;
+    const d = s.data || {};
     const w = c.width;
     const h = c.height;
-    const state = s.pose;
-    if (state === 'waiting') {
-      const pulse = 0.75 + 0.25 * Math.sin(t * 5);
-      ctx.fillStyle = `rgb(${(70 * pulse) | 0},${(44 * pulse) | 0},4)`;
+    const job = s.kind === 'job';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    if (s.pose === 'waiting') {
+      const pulse = st.calm ? 1 : 0.85 + 0.15 * Math.sin(t * 4);
+      ctx.fillStyle = '#1d1403';
       ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = '#ffc24b';
-      ctx.font = 'bold 90px -apple-system, system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('?', w / 2, h / 2 - 12);
-      ctx.font = 'bold 16px ui-monospace, Menlo, monospace';
-      ctx.fillText(tr('status.waiting').toUpperCase(), w / 2, h - 28);
-    } else if (state === 'idle') {
+      ctx.fillStyle = `rgba(255,194,75,${pulse})`;
+      ctx.fillRect(0, 0, w, 46);
+      ctx.fillStyle = '#2a1a00';
+      ctx.font = `bold 22px ${SANS}`;
+      ctx.fillText('? ' + askTitle(d), 16, 31);
+      ctx.fillStyle = '#ffe2a6';
+      ctx.font = `bold 25px ${SANS}`;
+      wrap(ctx, askLine(d) || d.title || d.name || '', 18, 88, w - 36, 32, 3);
+      ctx.font = `19px ${SANS}`;
+      const opts = (d.ask && d.ask.questions[0] && d.ask.questions[0].options) || [];
+      opts.slice(0, 4).forEach((o, i) => {
+        ctx.fillStyle = 'rgba(255,194,75,0.16)';
+        ctx.fillRect(18, 186 + i * 32, w - 36, 27);
+        ctx.fillStyle = '#ffd98c';
+        ctx.fillText(`${i + 1}  ${o.label}`, 28, 206 + i * 32, w - 60);
+      });
+    } else if (s.pose === 'idle') {
       const g = ctx.createLinearGradient(0, 0, w, h);
       g.addColorStop(0, '#0d1424');
       g.addColorStop(1, '#1b2340');
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, w, h);
-      const x = w / 2 + Math.sin(t * 0.4 + s.seed) * 90;
-      const y = h / 2 + Math.cos(t * 0.3 + s.seed) * 40;
-      ctx.fillStyle = '#d97757';
-      ctx.beginPath();
-      ctx.arc(x, y, 14, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = 'rgba(230,236,255,0.6)';
-      ctx.font = '13px ui-monospace, Menlo, monospace';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'alphabetic';
-      ctx.fillText(new Date().toTimeString().slice(0, 5), 10, h - 12);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(230,236,255,0.92)';
+      ctx.font = `300 84px ${SANS}`;
+      ctx.fillText(new Date().toTimeString().slice(0, 5), w / 2, 150);
+      ctx.font = `20px ${SANS}`;
+      ctx.fillStyle = 'rgba(217,150,120,0.95)';
+      ctx.fillText(String((job ? d.name : d.title) || '').slice(0, 44), w / 2, 200, w - 40);
+      ctx.fillStyle = 'rgba(230,236,255,0.5)';
+      ctx.fillText(tr(job ? 'office.screen.done' : 'office.screen.idle'), w / 2, 232);
     } else {
-      const term = state === 'watching';
-      ctx.fillStyle = term ? '#05070a' : '#151924';
+      ctx.fillStyle = '#12151f';
       ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = term ? '#0f1a14' : '#1f2433';
-      ctx.fillRect(0, 0, w, 20);
+      ctx.fillStyle = '#1e2333';
+      ctx.fillRect(0, 0, w, 36);
       for (let i = 0; i < 3; i++) {
         ctx.fillStyle = ['#ff5f57', '#febc2e', '#28c840'][i];
         ctx.beginPath();
-        ctx.arc(10 + i * 12, 10, 4, 0, Math.PI * 2);
+        ctx.arc(18 + i * 18, 18, 6, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.fillStyle = '#c9d1e8';
-      ctx.font = '11px ui-monospace, Menlo, monospace';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'alphabetic';
-      const act = d && d.activity ? `${verb(d.activity.verb)} ${d.activity.target}` : d && d.detail ? d.detail : '';
-      ctx.fillText(String(act).slice(0, 38), 50, 14);
-      s.scroll += 1;
-      for (let i = 0; i < 14; i++) {
-        const rr = rng((s.scroll + i) * 7919 + Math.floor(s.seed * 100));
-        let x = 10 + Math.floor(rr() * 4) * 12;
-        const y = 30 + i * 12;
-        const parts = 1 + Math.floor(rr() * 4);
-        for (let k = 0; k < parts && x < w - 20; k++) {
-          const len = 14 + rr() * 60;
-          ctx.fillStyle = term
-            ? rr() > 0.8 ? '#7ee787' : '#3fb950'
-            : ['#ff7b72', '#79c0ff', '#d2a8ff', '#a5d6ff', '#ffa657', '#7ee787', '#c9d1d9'][Math.floor(rr() * 7)];
-          ctx.fillRect(x, y, len, 6);
-          x += len + 6;
-        }
-      }
-      if (Math.floor(t * 2) % 2) {
-        ctx.fillStyle = term ? '#7ee787' : '#e6edf3';
-        ctx.fillRect(10, 30 + 14 * 12, 7, 9);
-      }
-      if (d && d.tasks && d.tasks.total) {
-        ctx.fillStyle = 'rgba(255,255,255,0.08)';
-        ctx.fillRect(0, h - 4, w, 4);
+      ctx.fillStyle = '#dbe2f5';
+      ctx.font = `bold 18px ${SANS}`;
+      ctx.fillText(String((job ? d.name : d.title) || d.project || '').slice(0, 46), 76, 24, w - 90);
+      // Now, big enough to read from the next desk.
+      const act = d.activity;
+      ctx.fillStyle = '#ff9d78';
+      ctx.font = `bold 23px ${MONO}`;
+      const dots = '.'.repeat(1 + (Math.floor(t * 2) % 3));
+      ctx.fillText('▸ ' + (act ? verb(act.verb) : tr('mc.busy')) + (st.calm ? '' : dots), 16, 74);
+      ctx.fillStyle = '#e8edf8';
+      ctx.font = `19px ${MONO}`;
+      ctx.fillText(String((act && act.target) || d.detail || '').slice(0, 42), 16, 102, w - 32);
+      ctx.font = `17px ${MONO}`;
+      const past = (d.recent || []).slice(act ? 1 : 0, 6);
+      past.forEach((r, i) => {
+        const y = 138 + i * 25;
+        ctx.globalAlpha = 1 - i * 0.14;
+        ctx.fillStyle = VERB_COLOR[Math.floor(L.hash(r.verb) * VERB_COLOR.length)];
+        ctx.fillText('✓ ' + verb(r.verb), 16, y, 150);
+        ctx.fillStyle = '#8f9ab5';
+        ctx.fillText(String(r.target || '').slice(0, 34), 172, y, w - 184);
+      });
+      ctx.globalAlpha = 1;
+      if (d.tasks && d.tasks.total) {
+        ctx.fillStyle = '#1e2333';
+        ctx.fillRect(0, h - 40, w, 40);
         ctx.fillStyle = '#4ee08f';
-        ctx.fillRect(0, h - 4, (w * d.tasks.done) / d.tasks.total, 4);
+        ctx.fillRect(0, h - 5, (w * d.tasks.done) / d.tasks.total, 5);
+        ctx.font = `16px ${SANS}`;
+        ctx.fillText(`${d.tasks.done}/${d.tasks.total}`, 16, h - 15);
+        ctx.fillStyle = '#c9d1e8';
+        ctx.fillText(String(d.tasks.doing || '').slice(0, 52), 70, h - 15, w - 84);
       }
     }
     tex.needsUpdate = true;
   }
 
   // ---- whiteboard + sign -------------------------------------------------------
+  // The whiteboard is written with what is really going on: who needs you, and
+  // the task each person has in hand. Opening it (B) shows every card.
   function drawWhiteboard() {
-    if (!room.whiteboard || !st.scene) return;
+    if (!room.whiteboard || !st.scene || !st.layout) return;
+    const need = [];
+    const doing = [];
     let todo = 0;
-    let doing = 0;
     let done = 0;
-    for (const s of st.scene.sessions) {
-      if (!s.tasks) continue;
-      done += s.tasks.done;
-      const rest = s.tasks.total - s.tasks.done;
-      if (s.tasks.doing) {
-        doing++;
-        todo += Math.max(0, rest - 1);
-      } else todo += rest;
+    for (const s0 of st.layout.stations) {
+      const d = s0.data;
+      if (L.poseFor(s0.kind, d) === 'waiting') need.push([nameOf(s0.key), askLine(d) || d.title || d.name || '']);
+      if (!d.tasks) continue;
+      done += d.tasks.done;
+      todo += d.tasks.total - d.tasks.done;
+      if (d.tasks.doing) doing.push([nameOf(s0.key), d.tasks.doing]);
     }
-    const waiting = st.scene.totals.waiting + (st.scene.totals.blocked || 0);
-    const sig = [todo, doing, done, waiting, new Date().toDateString()].join(':');
+    const sig = JSON.stringify([need, doing, todo, done, new Date().toDateString()]);
     if (sig === room.whiteboard.sig) return;
     room.whiteboard.sig = sig;
     const tex = room.whiteboard.tex;
-    const c = tex.image;
-    const ctx = c.getContext('2d');
-    const w = c.width;
-    const h = c.height;
+    const ctx = tex.image.getContext('2d');
+    const w = tex.image.width;
+    const h = tex.image.height;
+    const hand = '"Marker Felt", "Segoe Print", "Comic Sans MS", cursive';
     ctx.fillStyle = '#f7f8fa';
     ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#2a2d33';
-    ctx.font = 'bold 30px -apple-system, system-ui, sans-serif';
     ctx.textAlign = 'left';
+    ctx.fillStyle = '#22262e';
+    ctx.font = `bold 30px ${hand}`;
     ctx.fillText(tr('office.board'), 22, 42);
-    ctx.font = '16px -apple-system, system-ui, sans-serif';
-    ctx.fillStyle = '#6a6f7a';
     ctx.textAlign = 'right';
+    ctx.font = `20px ${hand}`;
+    ctx.fillStyle = '#2f6fb5';
     ctx.fillText(new Date().toLocaleDateString(), w - 22, 40);
     ctx.textAlign = 'left';
-    const cols = [
-      [tr('office.todo'), todo, '#fff27a'],
-      [tr('office.doing'), doing, '#ffb36b'],
-      [tr('office.done'), done, '#9ff0b4'],
-    ];
-    const cw = (w - 40) / 3;
-    cols.forEach(([name, count, color], i) => {
-      const x = 20 + i * cw;
-      if (i) {
-        ctx.strokeStyle = '#c9ccd2';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(x, 62);
-        ctx.lineTo(x, h - 20);
-        ctx.stroke();
-      }
-      ctx.fillStyle = '#3a3f4a';
-      ctx.font = 'bold 18px -apple-system, system-ui, sans-serif';
-      ctx.fillText(`${name} · ${count}`, x + 12, 86);
-      for (let k = 0; k < Math.min(count, 9); k++) {
-        ctx.save();
-        ctx.translate(x + 38 + (k % 3) * 58, 128 + Math.floor(k / 3) * 70);
-        ctx.rotate((((k * 37) % 9) - 4) * 0.02);
-        ctx.fillStyle = color;
-        ctx.shadowColor = 'rgba(0,0,0,0.18)';
-        ctx.shadowBlur = 4;
-        ctx.shadowOffsetY = 2;
-        ctx.fillRect(-24, -26, 50, 52);
-        ctx.shadowColor = 'transparent';
-        ctx.strokeStyle = 'rgba(40,40,40,0.35)';
-        ctx.lineWidth = 2;
-        for (let l = 0; l < 3; l++) {
-          ctx.beginPath();
-          ctx.moveTo(-16, -12 + l * 11);
-          ctx.lineTo(((k + l) * 13) % 18, -12 + l * 11);
-          ctx.stroke();
-        }
-        ctx.restore();
+    const row = (x, y, cw, [who, what], color) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(x, y - 19, cw, 46);
+      ctx.fillStyle = '#22262e';
+      ctx.font = `bold 16px ${hand}`;
+      ctx.fillText(who, x + 9, y, cw - 18);
+      ctx.font = `15px ${hand}`;
+      ctx.fillText(String(what).length > 38 ? String(what).slice(0, 37) + '…' : what, x + 9, y + 19, cw - 18);
+    };
+    const cw = (w - 60) / 2;
+    [[tr('mc.needYou'), need, '#ffd0c2', '#c93a1d'], [tr('office.doing'), doing, '#fff0a6', '#22262e']].forEach(([name, list, note, ink], i) => {
+      const x = 20 + i * (cw + 20);
+      ctx.fillStyle = ink;
+      ctx.font = `bold 21px ${hand}`;
+      ctx.fillText(`${name} (${list.length})`, x, 82);
+      ctx.fillRect(x, 89, cw * 0.62, 2);
+      list.slice(0, 4).forEach((r, k) => row(x, 120 + k * 54, cw, r, note));
+      if (!list.length) {
+        ctx.fillStyle = '#9aa0ab';
+        ctx.font = `18px ${hand}`;
+        ctx.fillText('—', x + 4, 122);
       }
     });
-    if (waiting) {
-      ctx.fillStyle = '#d9482c';
-      ctx.font = 'bold 20px -apple-system, system-ui, sans-serif';
-      ctx.fillText('⚑ ' + tr('office.boardWaiting', waiting), 22, h - 24);
-    }
+    ctx.fillStyle = '#1f7d49';
+    ctx.font = `bold 20px ${hand}`;
+    ctx.fillText(`${tr('office.todo')}: ${todo}   ·   ${tr('office.done')}: ${done}`, 22, h - 20);
     tex.needsUpdate = true;
+  }
+
+  // The plan's limits on the wall: the 5-hour session and the week, with when
+  // each one renews — or runs out first, at this pace.
+  function drawLimits() {
+    if (!room.limits || !st.scene) return;
+    const u = st.scene.usage || {};
+    const sig = JSON.stringify([u, Math.floor(Date.now() / 60000)]);
+    if (sig === room.limits.sig) return;
+    room.limits.sig = sig;
+    const tex = room.limits.tex;
+    const ctx = tex.image.getContext('2d');
+    const w = tex.image.width;
+    const h = tex.image.height;
+    ctx.fillStyle = '#0c111d';
+    ctx.fillRect(0, 0, w, h);
+    ctx.textAlign = 'center';
+    [[tr('usage.session'), u.five], [tr('usage.week'), u.week]].forEach(([name, g], i) => {
+      const x = w * (0.26 + i * 0.48);
+      const y = 158;
+      ctx.lineWidth = 24;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = '#222b40';
+      ctx.beginPath();
+      ctx.arc(x, y, 90, 0, Math.PI * 2);
+      ctx.stroke();
+      if (g && g.pct > 0) {
+        ctx.strokeStyle = hex(L.ctxColor(g.pct));
+        ctx.beginPath();
+        ctx.arc(x, y, 90, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * g.pct) / 100);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#f2f5fc';
+      ctx.font = `bold 52px ${SANS}`;
+      ctx.fillText(g ? g.pct + '%' : '—', x, y + 10);
+      ctx.font = `22px ${SANS}`;
+      ctx.fillStyle = '#aab4cc';
+      if (g) ctx.fillText(tr('office.used', '').replace('%', '').trim(), x, y + 42);
+      ctx.fillStyle = '#f2f5fc';
+      ctx.font = `bold 25px ${SANS}`;
+      ctx.fillText(name, x, 298, w / 2 - 20);
+      ctx.font = `21px ${SANS}`;
+      ctx.fillStyle = g && g.minutesLeft != null ? '#ffb547' : '#8f9ab5';
+      ctx.fillText(limitNote(g), x, 330, w / 2 - 16);
+    });
+    tex.needsUpdate = true;
+  }
+  function limitNote(g) {
+    if (!g) return '';
+    if (g.minutesLeft != null) return tr('mc.runsOut', minutes(g.minutesLeft));
+    const left = (Date.parse(g.resetsAt) - Date.now()) / 60000;
+    return left > 0 ? tr('mc.resets', minutes(Math.round(left))) : '';
   }
 
   function drawSign() {
     if (!room.sign) return;
-    const text = (st.officeName || tr('office.sign')).toUpperCase().slice(0, 22);
+    const now = new Date();
+    const friday = now.getDay() === 5 && now.getHours() >= 17;
+    const text = (friday ? tr('office.egg.friday') : st.officeName || tr('office.sign')).toUpperCase().slice(0, 22);
     if (text === room.sign.text) return;
     room.sign.text = text;
     const c = room.sign.tex.image;
@@ -1725,7 +2352,13 @@
     for (const s0 of lay.stations) {
       if (s0.kind === 'session') for (const x of L.helperSeats(s0.data.agents)) helperKeys.push('agent:' + x.agent.id);
     }
-    st.names = L.assignNames(lay.stations.map((s) => s.key).concat(helperKeys));
+    const given = {};
+    for (const s0 of lay.stations) {
+      const own = st.custom[s0.key] || (s0.data && s0.data.label);
+      if (own) given[s0.key] = own;
+    }
+    st.names = L.assignNames(lay.stations.map((s) => s.key).concat(helperKeys), given);
+    st.cast = L.castFor(st.names, st.cast);
     if (!st.webgl || !scene3) return renderHud();
     if (Math.abs(lay.W - room.W) > 0.01 || Math.abs(lay.D - room.D) > 0.01) {
       buildRoom(lay.W, lay.D);
@@ -1734,7 +2367,9 @@
     const seen = new Set();
     for (const s0 of lay.stations) {
       seen.add(s0.key);
+      const isNew = !stations.has(s0.key);
       const s = stations.get(s0.key) || createStation(s0);
+      if (isNew && prev && !st.calm) s.arriving = true; // walks in; on the first scene everyone is seated
       if (!drag || drag.key !== s0.key) s.target.set(s0.x, 0, s0.z);
       s.rotY = s0.rotY;
       if (!s.placed) {
@@ -1750,19 +2385,23 @@
         s.screenAt = -1; // redraw now
       }
       syncHelpers(s);
+      syncPets(s);
     }
     for (const [key, s] of stations) {
       if (!seen.has(key)) {
         burstAt(s.group.position.clone().setY(1.2), 0x8a93a6, 20);
+        walkOut(s);
         stations.delete(key);
         disposeStation(s);
       }
     }
     drawWhiteboard();
+    drawLimits();
+    drawSign();
     if (st.focus && !stations.has(st.focus)) st.focus = null;
     for (const ev of L.diffEvents(prev, next)) onEvent(ev);
     if (!prev) frameAll(true);
-    renderHud();
+    renderSoon();
   }
 
   function entityData(key) {
@@ -1802,9 +2441,6 @@
         if (at) burstAt(at, 0xffc24b, 26);
         kick(0.06);
         break;
-      case 'activity':
-        text = `${who} · ${verb(ev.verb)} ${ev.text || ''}`;
-        break;
       case 'idle':
         text = tr('office.ev.idle', who);
         tone = 'ok';
@@ -1813,11 +2449,36 @@
       case 'agent':
         text = tr('office.ev.agent', who, ev.text);
         tone = 'agent';
+        if (s) {
+          // The orchestrator goes over and says what it wants done.
+          const h = s.helpers.get(ev.aid);
+          if (h) {
+            const p = spot(s, { x: h.group.position.x, z: h.group.position.z });
+            const say = String(ev.detail || ev.text || '').slice(0, 90);
+            sendTo(s, spot(s, { x: h.group.position.x, z: h.group.position.z + 0.85 }), {
+              face: p, act: 'talk', stay: 4.5, onArrive: () => (s.say = { text: say, until: Date.now() + 4500 }),
+            });
+          }
+        }
         break;
       case 'agentDone':
         text = tr('office.ev.agentDone', ev.text, who);
         tone = 'mute';
         break;
+      case 'tasks':
+        if (s) toBoard(s, ev.text || tr('office.say.tasks', ev.done, ev.total));
+        return; // the board shows it; the feed does not need to
+      case 'memory': {
+        const file = String(ev.text || '');
+        let known = null;
+        for (const sh of st.memories || []) known = known || sh.items.find((i) => i.file.endsWith('/' + file) || i.file.endsWith('\\' + file));
+        const name = known ? known.name : file.replace(/\.md$/, '').replace(/[-_]+/g, ' ');
+        st.memoryUse[file] = { key, at: Date.now(), wrote: ev.verb === 'editing' };
+        if (s) toShelf(s, (ev.verb === 'editing' ? '✎ ' : '📖 ') + name);
+        text = tr(ev.verb === 'editing' ? 'office.ev.memoryWrite' : 'office.ev.memoryRead', who, name);
+        if (ev.verb === 'editing') vscode.postMessage({ type: 'memories' }); // the shelf may have grown
+        break;
+      }
       case 'jobBlocked':
         text = tr('office.ev.jobBlocked', who);
         tone = 'warn';
@@ -1831,11 +2492,8 @@
       default:
         return;
     }
-    st.feed.unshift({ at: Date.now(), text, tone, chatter: ev.kind === 'activity', key });
-    // Tool activity changes every tick on a busy machine; left alone it would
-    // push "waiting for you" off the feed within seconds.
-    let chatter = 0;
-    st.feed = st.feed.filter((f) => !f.chatter || ++chatter <= 3).slice(0, 7);
+    st.feed.unshift({ at: Date.now(), text, tone, key });
+    st.feed = st.feed.slice(0, 6);
   }
 
   // ================================================================ camera ===
@@ -1851,7 +2509,7 @@
   function frameAll(instant) {
     if (!camera) return;
     const lay = st.layout || { W: 12, D: 10 };
-    const d = Math.max(lay.W, lay.D) * 1.22 + 3.5;
+    const d = Math.max(lay.W, lay.D * 1.25) * 1.1 + 2.9;
     const target = new THREE.Vector3(0.6, 0.6, 0);
     const cam = new THREE.Vector3(d * 0.6, d * 0.62, d * 0.8);
     if (instant) {
@@ -1865,12 +2523,14 @@
     }
   }
   function focus(key, opts) {
+    if (st.focus !== key) st.renaming = '';
     st.focus = key;
+    if (key && key.startsWith('session:')) askTalk(key.slice(8));
     save();
     const s = key && stations.get(key);
     if (s && !(opts && opts.noFly)) {
       // Aim at the person, not the desk centre.
-      const p = s.person.head.getWorldPosition(new THREE.Vector3());
+      const p = drawn(s).head.getWorldPosition(new THREE.Vector3());
       p.y = 1.0;
       flyTo(p, 8);
     }
@@ -1912,6 +2572,7 @@
   }
 
   // Cutaway: a wall between the camera and the room fades out, like a dollhouse.
+  const wallWas = new Map(); // material -> how it was before its wall was cut away
   function updateWalls(dt) {
     for (const wall of room.walls) {
       const camSide = wall.userData.axis === 'x' ? camera.position.x - wall.userData.plane : camera.position.z - wall.userData.plane;
@@ -1926,9 +2587,15 @@
         // A shared material would fade every desk in the office too; the wall
         // takes its own copy the first time it is cut away.
         if (!room.ownSet.has(m.material)) m.material = own(m.material.clone());
-        m.material.transparent = o < 1;
-        m.material.opacity = o;
-        m.material.depthWrite = o >= 1;
+        // The skies cross-fade on their own every frame; the wall only dims them.
+        if (m === room.skyDay || m === room.skyNight) return void (m.material.opacity *= o);
+        // Back to what each one was: the sign, for one, is see-through by nature.
+        // Kept by material: the pieces of one wall share theirs.
+        let was = wallWas.get(m.material);
+        if (!was) wallWas.set(m.material, (was = { t: m.material.transparent, o: m.material.opacity, d: m.material.depthWrite }));
+        m.material.transparent = o < 1 || was.t;
+        m.material.opacity = was.o * o;
+        m.material.depthWrite = o >= 1 && was.d;
       });
     }
   }
@@ -1979,19 +2646,46 @@
     if (st.arrange) flash(tr('office.arrangeHint'));
     renderHud();
   }
-  function openBoard(open) {
-    st.boardOpen = open;
-    if (open) vscode.postMessage({ type: 'board' });
+  // One sheet at a time over the office: questions, board, memories, new agent.
+  function openPanel(name) {
+    st.panel = st.panel === name ? '' : name;
+    if (st.panel === 'board') vscode.postMessage({ type: 'board' });
+    if (st.panel === 'memory') vscode.postMessage({ type: 'memories' });
+    if (st.panel === 'hire') vscode.postMessage({ type: 'places' });
+    if (st.panel === 'inbox') for (const s of waitingSessions()) askTalk(s.id);
     renderHud();
+    const first = st.panel && hud.querySelector('.sheet [data-draft]');
+    if (first && st.panel === 'hire') first.focus();
+  }
+  const waitingSessions = () => ((st.scene && st.scene.sessions) || []).filter((s) => s.waiting);
+  // The conversation behind a desk, fetched when it is looked at and again when
+  // the session moves.
+  function askTalk(sid) {
+    vscode.postMessage({ type: 'talk', sid });
   }
   function pickAt(x, y) {
     if (!camera) return null;
     ndc.set((x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1);
     ray.setFromCamera(ndc, camera);
     const targets = [];
-    for (const s of stations.values()) targets.push(s.hit);
+    for (const s of stations.values()) {
+      targets.push(s.hit);
+      if (s.human) targets.push(s.human.hit);
+      for (const h of s.helpers.values()) if (h.human) targets.push(h.human.hit);
+    }
+    if (room.door) targets.push(room.door.hit);
+    if (room.limits) targets.push(room.limits.face);
+    if (room.clock) targets.push(room.clock.face);
+    if (room.lamp) targets.push(room.lamp);
+    for (const s of stations.values()) for (const p of s.pets ? s.pets.values() : []) if (p.hit) targets.push(p.hit);
     if (room.whiteboard) targets.push(room.whiteboard.face);
-    const hit = ray.intersectObjects(targets, false)[0];
+    for (const u of room.shelves || []) if (u.group.visible) targets.push(u.hit);
+    // What hangs on a wall that is cut away cannot be seen, so it takes no clicks.
+    const hidden = (o) => {
+      for (; o; o = o.parent) if (o.userData.opacity != null && o.userData.opacity < 0.5) return true;
+      return false;
+    };
+    const hit = ray.intersectObjects(targets, false).find((h) => !hidden(h.object));
     return hit ? hit.object.userData.pick : null;
   }
   canvas.addEventListener('pointerdown', (ev) => {
@@ -2017,19 +2711,25 @@
     const moved = Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y);
     downAt = null;
     if (drag) {
-      endDrag(moved > 5);
-      if (moved > 5) return;
+      endDrag(moved > 8);
+      if (moved > 8) return;
     }
-    if (moved > 5) return;
+    if (moved > 8) return;
     const k = pickAt(ev.clientX, ev.clientY);
-    if (k === BOARD) return openBoard(true);
+    if (k === BOARD) return openPanel('board');
+    if (k === SHELF) return openPanel('memory');
+    if (k === DOOR) return openPanel('hire');
+    if (k === LIMITS) return vscode.postMessage({ type: 'openSidebar' });
+    if (k === CLOCK) return pokeClock();
+    if (k === LAMP) return toggleDay();
+    if (k && k.startsWith('@pet:')) return strokePet(k.slice(5));
     const s = k && stations.get(k);
     if (s) burstAt(s.group.position.clone().setY(1.8), 0xff8a5c, 8);
     focus(k || null, k ? undefined : { noFly: !st.focus });
   });
   canvas.addEventListener('dblclick', (ev) => {
     const k = pickAt(ev.clientX, ev.clientY);
-    if (k) primary(k);
+    if (stations.has(k)) primary(k);
   });
   let hoverPending = null;
   canvas.addEventListener('pointermove', (ev) => {
@@ -2041,9 +2741,20 @@
     st.hover = null;
     canvas.style.cursor = '';
   });
-  labels.addEventListener('click', (ev) => {
-    const el = ev.target.closest('[data-key]');
-    if (el) focus(el.getAttribute('data-key'));
+  // Name chips move and are rewritten all the time, so press and release are
+  // matched by whose chip it was, not by the element.
+  let chipDown = null;
+  const chipKey = (ev) => {
+    const el = ev.target.closest && ev.target.closest('[data-key]');
+    return el && el.getAttribute('data-key');
+  };
+  labels.addEventListener('pointerdown', (ev) => (chipDown = { key: chipKey(ev), x: ev.clientX, y: ev.clientY }));
+  window.addEventListener('pointerup', (ev) => {
+    const d = chipDown;
+    chipDown = null;
+    if (!d || !d.key || Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 8) return;
+    if (d.key === DOOR) openPanel('hire');
+    else focus(d.key);
   });
 
   // =============================================================== actions ===
@@ -2080,75 +2791,218 @@
     renderHud();
   }
 
+  // ---- answering ------------------------------------------------------------------
+  const failText = (reason) => {
+    switch (reason) {
+      case 'gone': return tr('office.fail.gone');
+      case 'busy': return tr('office.fail.busy');
+      case 'unreachable': return tr('office.fail.unreachable');
+      case 'changed': return tr('office.fail.changed');
+      case 'asking': return tr('office.fail.asking');
+      case 'invalid': return tr('office.fail.invalid');
+      default: return tr('office.fail.failed');
+    }
+  };
+  const sayKey = (key) => 'say:' + key;
+  function reply(sid, body, what) {
+    if (st.sending[sid]) return;
+    st.sending[sid] = Date.now();
+    st.sent[sid] = what;
+    vscode.postMessage({ type: 'reply', sid, ...body });
+    renderHud();
+    // The host always answers; this only covers a webview that lost the message.
+    setTimeout(() => {
+      if (st.sending[sid]) onReplied({ sid, ok: false, reason: 'failed' });
+    }, 15000);
+  }
+  function onReplied(m) {
+    const what = st.sent[m.sid] || {};
+    delete st.sending[m.sid];
+    if (m.ok) {
+      for (const k of what.drafts || []) delete st.drafts[k];
+      flash(tr('office.sent', nameOf('session:' + m.sid)));
+    } else {
+      delete st.sent[m.sid];
+      flash(failText(m.reason));
+      askTalk(m.sid);
+    }
+    renderHud();
+  }
+  const pickKey = (ask, i) => ask.id + ':' + i;
+  function sendAnswers(s) {
+    const ask = s.ask;
+    const text = (st.drafts['ask:' + s.id] || '').trim();
+    const lone = ask.questions.length === 1 && !ask.questions[0].multi;
+    const answers = ask.questions.map((q, i) => (lone && text ? { picks: [], text } : { picks: st.picks[pickKey(ask, i)] || [] }));
+    if (answers.some((a) => !a.text && !a.picks.length)) return flash(tr('office.answerAll'));
+    reply(s.id, { askId: ask.id, answers }, { ask: ask.id, drafts: ['ask:' + s.id] });
+  }
+  function submitDraft(id) {
+    const text = (st.drafts[id] || '').trim();
+    if (id.startsWith('ask:')) {
+      const s = entityData('session:' + id.slice(4));
+      if (s && s.ask && text) sendAnswers(s);
+    } else if (id.startsWith('menu:')) {
+      const sid = id.slice(5);
+      const menu = st.talk[sid] && st.talk[sid].menu;
+      const o = menu && menu.options.find((x) => x.text);
+      if (o && text) reply(sid, { menu, n: o.n, text }, { drafts: [id] });
+    } else if (id.startsWith('say:')) {
+      if (text) reply(id.slice(12), { text }, { drafts: [id] });
+    } else if (id === 'rename') {
+      const key = st.renaming;
+      st.renaming = '';
+      if (!key) return;
+      if (text) st.custom[key] = text.slice(0, 24);
+      else delete st.custom[key];
+      vscode.postMessage({ type: 'rename', key, name: text });
+      if (st.scene) applyScene(st.scene);
+      renderHud();
+    } else if (id.startsWith('hire')) {
+      vscode.postMessage({ type: 'hire', name: st.drafts['hire.name'] || '', task: st.drafts['hire.task'] || '', cwd: st.drafts['hire.cwd'] || st.places[0] || '', perm: st.drafts['hire.perm'] || '' });
+    }
+  }
+
   hud.addEventListener('click', (ev) => {
     const b = ev.target.closest('[data-do]');
-    if (!b) return;
+    if (!b || b.disabled) return;
     const what = b.getAttribute('data-do');
     const key = b.getAttribute('data-key') || st.focus;
+    const n = Number(b.getAttribute('data-n'));
     switch (what) {
       case 'focus':
-        st.boardOpen = false;
+        st.panel = '';
         return focus(key);
       case 'overview':
       case 'close':
         return focus(null);
-      case 'waiting':
-        return nextWaiting();
-      case 'rotate':
-        return toggleRotate();
       case 'daynight':
         return toggleDay();
-      case 'board':
-        return openBoard(!st.boardOpen);
+      case 'panel':
+        return openPanel(b.getAttribute('data-panel'));
       case 'arrange':
         return toggleArrange();
-      case 'sidebar':
-        return vscode.postMessage({ type: 'openSidebar' });
+      case 'send':
+        return submitDraft(b.getAttribute('data-id'));
+      case 'memory':
+        return vscode.postMessage({ type: 'openMemory', file: b.getAttribute('data-file') });
+      case 'rename':
+        st.renaming = key;
+        st.drafts.rename = nameOf(key);
+        renderHud();
+        {
+          const el = hud.querySelector('[data-draft="rename"]');
+          if (el) el.select();
+        }
+        return;
     }
     const d = entityData(key);
     if (!d) return;
-    if (key.startsWith('session:')) {
-      const p = sessionParams(d);
-      if (what === 'resume') send('resumeSession', p);
-      else if (what === 'files') send('sessionFiles', p);
-      else if (what === 'transcript') send('openTranscript', p);
-      else if (what === 'menu') send('sessionMenu', p);
-    } else if (what === 'attach' || what === 'logs') send('jobAction', { verb: what, short: d.short });
-    else if (what === 'menu') send('jobMenu', { short: d.short });
+    if (what === 'open') return primary(key);
+    if (what === 'pets') {
+      st.petsOpen = !st.petsOpen;
+      return renderHud();
+    }
+    if (what === 'pet') {
+      const coat = b.getAttribute('data-coat');
+      const mine = st.pets[key] || [];
+      st.pets[key] = mine.includes(coat) ? mine.filter((c) => c !== coat) : mine.concat(coat);
+      vscode.postMessage({ type: 'pets', key, coats: st.pets[key] });
+      const s = stations.get(key);
+      if (s) syncPets(s);
+      return renderHud();
+    }
+    // Dismissing ends the real session. The host asks to confirm, natively.
+    if (what === 'fire') {
+      if (key.startsWith('job:')) return send('jobAction', { verb: d.done ? 'rm' : 'stop', short: d.short });
+      return send('killSession', { ...sessionParams(d), name: nameOf(key) + (d.title ? ' · ' + d.title : '') });
+    }
+    if (what === 'pick' && d.ask) {
+      const i = Number(b.getAttribute('data-q'));
+      const q = d.ask.questions[i];
+      const k = pickKey(d.ask, i);
+      const cur = st.picks[k] || [];
+      if (q.multi) st.picks[k] = cur.includes(n) ? cur.filter((x) => x !== n) : cur.concat(n);
+      else st.picks[k] = [n];
+      // One simple question: choosing is answering.
+      if (d.ask.questions.length === 1 && !q.multi) {
+        delete st.drafts['ask:' + d.id];
+        return sendAnswers(d);
+      }
+      return renderHud();
+    }
+    if (what === 'answers' && d.ask) return sendAnswers(d);
+    if (what === 'menu') {
+      const menu = st.talk[d.id] && st.talk[d.id].menu;
+      if (menu) reply(d.id, { menu, n }, {});
+    }
   });
 
+  // Typing. The HUD is redrawn from strings, so what is typed lives in st.drafts.
+  let composing = false;
+  let typedAt = 0;
+  hud.addEventListener('compositionstart', () => (composing = true));
+  hud.addEventListener('compositionend', () => (composing = false));
+  hud.addEventListener('input', (ev) => {
+    const id = ev.target.getAttribute && ev.target.getAttribute('data-draft');
+    if (!id) return;
+    typedAt = Date.now();
+    st.drafts[id] = ev.target.value;
+    grow(ev.target);
+    if (id === 'find') renderHud();
+  });
+  function grow(el) {
+    if (el.tagName !== 'TEXTAREA') return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(150, el.scrollHeight + 2) + 'px';
+  }
+
   window.addEventListener('keydown', (ev) => {
+    const field = ev.target && ev.target.getAttribute && ev.target.getAttribute('data-draft');
+    if (field) {
+      if (ev.key === 'Escape') {
+        if (ev.isComposing || composing) return; // it only cancels the accent
+        const sheetField = st.panel && !st.renaming;
+        st.renaming = '';
+        ev.target.blur();
+        if (sheetField) openPanel(st.panel); // closes it; what was typed is kept
+        else renderHud();
+      } else if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && !composing && !['hire.cwd', 'hire.perm'].includes(field)) {
+        ev.preventDefault();
+        submitDraft(field);
+      }
+      return; // a letter typed here is a letter, not a shortcut
+    }
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    if (codeKey(ev.key)) return ev.preventDefault();
     const onButton = ev.target && ev.target.closest && ev.target.closest('button');
-    const k = ev.key;
-    if (k === 'ArrowRight' || k === 'ArrowDown' || (k === 'Tab' && !ev.shiftKey)) {
-      step(1);
-      ev.preventDefault();
-    } else if (k === 'ArrowLeft' || k === 'ArrowUp' || (k === 'Tab' && ev.shiftKey)) {
-      step(-1);
-      ev.preventDefault();
-    } else if (k === 'Enter' && st.focus && !onButton) {
-      primary(st.focus);
-    } else if (k === 'Escape') {
-      if (st.boardOpen) openBoard(false);
+    const k = ev.key.length === 1 ? ev.key.toLowerCase() : ev.key;
+    if (k === 'Escape') {
+      if (st.panel) openPanel(st.panel);
       else if (st.arrange) toggleArrange();
       else focus(null);
-    } else if (k === 'b' || k === 'B') {
-      openBoard(!st.boardOpen);
-    } else if (k === 'o' || k === 'O') {
-      toggleArrange();
-    } else if (k === 'w' || k === 'W') {
-      nextWaiting();
-    } else if (k === 'n' || k === 'N') {
-      toggleDay();
-    } else if (k === ' ' && !onButton) {
-      toggleRotate();
-      ev.preventDefault();
-    } else if (k === 'f' || k === 'F') {
-      frameAll(false);
-    } else if (k === 'g' || k === 'G') {
-      toggleTuning();
+      return;
     }
+    // Inside a sheet, Tab and the arrows belong to the sheet.
+    if (st.panel && (k === 'Tab' || k.startsWith('Arrow') || k === 'Enter' || k === ' ')) return;
+    if (k === 'ArrowRight' || k === 'ArrowDown') step(1);
+    else if (k === 'ArrowLeft' || k === 'ArrowUp') step(-1);
+    else if (k === 'Enter' && st.focus && !onButton) {
+      const el = hud.querySelector('.detail [data-draft]');
+      if (el) el.focus();
+      else primary(st.focus);
+    } else if (k === 'q') openPanel('inbox');
+    else if (k === 'b') openPanel('board');
+    else if (k === 'm') openPanel('memory');
+    else if (k === 'c') openPanel('hire');
+    else if (k === 'o') toggleArrange();
+    else if (k === 'w') nextWaiting();
+    else if (k === 'n') toggleDay();
+    else if (k === ' ' && !onButton) toggleRotate();
+    else if (k === 'f') frameAll(false);
+    else if (k === 'g') toggleTuning();
+    else return;
+    ev.preventDefault();
   });
 
   // =================================================================== HUD ===
@@ -2159,7 +3013,7 @@
     clearTimeout(flashTimer);
     flashTimer = setTimeout(() => {
       flashMsg = '';
-      renderHud();
+      renderSoon();
     }, 2200);
     renderHud();
   }
@@ -2182,95 +3036,225 @@
   function gauge(label, g) {
     if (!g) return '';
     const color = hex(L.ctxColor(g.pct));
-    let sub = '';
-    if (g.minutesLeft != null) sub = tr('mc.runsOut', minutes(g.minutesLeft));
-    else if (g.resetsAt) {
-      const left = (Date.parse(g.resetsAt) - Date.now()) / 60000;
-      if (left > 0) sub = tr('mc.resets', minutes(Math.round(left)));
-    }
-    return `<div class="gauge">${gaugeSvg(g.pct, color)}<div class="gv"><b>${g.pct}%</b><span>${esc(label)}</span>${sub ? `<em>${esc(sub)}</em>` : ''}</div></div>`;
+    const sub = limitNote(g);
+    return `<div class="gauge">${gaugeSvg(g.pct, color)}<div class="gv"><b>${esc(tr('office.used', g.pct))}</b><span>${esc(label)}</span>${sub ? `<em>${esc(sub)}</em>` : ''}</div></div>`;
   }
-  const badge = (text, cls) => (text ? `<span class="bdg ${cls || ''}">${esc(text)}</span>` : '');
   const meter = (pct, color, label) =>
     `<div class="meter"><div class="mt"><span>${esc(label)}</span><b>${pct}%</b></div>` +
     `<div class="bar"><i style="width:${Math.max(0, Math.min(100, pct))}%;background:${color}"></i></div></div>`;
 
-  function head(key, stateColor, stateText, title, sub) {
+  // What a waiting session wants, in a line.
+  function askTitle(d) {
+    if (d.ask && d.ask.tool === 'ExitPlanMode') return tr('office.ask.plan');
+    if (d.ask) return tr('office.ask.question');
+    if (/permission/i.test(d.waitingFor || '')) return tr('office.ask.permission');
+    return tr('status.waiting');
+  }
+  function askLine(d) {
+    if (d.question) return d.question;
+    if (d.needs) return d.needs;
+    if (d.ask && d.ask.plan) return d.ask.plan.split('\n').find((l) => l.trim()) || '';
+    if (/permission/i.test(d.waitingFor || '') && d.activity) return `${verb(d.activity.verb)} ${d.activity.target}`;
+    return '';
+  }
+
+  // Claude writes markdown; this renders the little of it a chat needs. Escaped
+  // first, so nothing in a message can become markup of its own.
+  function rich(text) {
+    return esc(text)
+      .replace(/&#96;/g, '`') // harmless in text, and the marks below need it
+      .replace(/```[^\n]*\n([\s\S]*?)(?:```|$)/g, (_, c) => `<pre>${c.trimEnd()}</pre>`)
+      .replace(/\s*(<pre>|<\/pre>)\s*/g, '$1')
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+      .replace(/^#{1,4} (.+)$/gm, '<b>$1</b>');
+  }
+
+  // Claude Code's own dialogs are always in English. What is shown is translated
+  // where the wording is known; what is sent back is the original.
+  function menuText(label) {
+    if (/^yes$/i.test(label)) return tr('office.menu.yes');
+    if (/^no$/i.test(label)) return tr('office.menu.no');
+    if (/^yes, and (switch to|use) auto mode/i.test(label)) return tr('office.menu.auto');
+    if (/^yes, manually approve edits/i.test(label)) return tr('office.menu.manual');
+    const m = /^yes, and (?:always allow|don.t ask again for) (.+)$/i.exec(label);
+    return m ? tr('office.menu.always', m[1]) : label;
+  }
+  const menuBody = (body) =>
+    body.split('\n').map((l) => {
+      if (/^do you want to proceed\?$|^would you like to proceed\?$/i.test(l)) return tr('office.menu.proceed');
+      if (/^bash command$/i.test(l)) return tr('office.menu.bash');
+      if (/^here is claude.s plan:$/i.test(l)) return tr('office.menu.plan');
+      return l;
+    }).join('\n');
+  function permText(mode) {
+    switch (mode) {
+      case 'default': case 'manual': return tr('office.perm.ask');
+      case 'acceptEdits': return tr('office.perm.edits');
+      case 'plan': return tr('office.perm.plan');
+      case 'auto': return tr('office.perm.auto');
+      case 'bypassPermissions': return tr('office.perm.bypass');
+      default: return '';
+    }
+  }
+
+  function field(id, placeholder, opts) {
+    const o = opts || {};
+    const busy = o.sid && st.sending[o.sid];
     return (
-      `<div class="dh"><span class="avatar" style="--c:${hex(L.lookFor(key).shirt)}">${esc((nameOf(key) || '?').slice(0, 1))}</span><div class="dt">` +
-      `<b>${esc(nameOf(key))} <i style="--c:${stateColor}">● ${esc(stateText)}</i></b>` +
-      `<span class="ttl">${esc(title)}</span><span>${sub}</span></div>` +
+      `<div class="say"><textarea rows="${o.rows || 1}" data-draft="${esc(id)}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}"></textarea>` +
+      `<button class="go" data-do="send" data-id="${esc(id)}" ${busy ? 'disabled' : ''} aria-label="${esc(tr('office.send'))}" title="${esc(tr('office.send'))} (↵)">↑</button></div>`
+    );
+  }
+
+  // The question itself, answerable: the same block in the panel and the inbox.
+  function askHtml(key, d) {
+    if (key.startsWith('job:')) {
+      return (
+        `<div class="ask"><p class="q">${esc(d.needs || d.detail)}</p>` +
+        (d.suggestedReply ? `<p class="hintline">${esc(tr('mc.suggested'))}: “${esc(d.suggestedReply)}”</p>` : '') +
+        `<button class="pri" ${attrs({ do: 'open', key })}>${esc(tr('office.openToAnswer'))}</button></div>`
+      );
+    }
+    const talk = st.talk[d.id];
+    const busy = !!st.sending[d.id];
+    const off = busy ? 'disabled' : '';
+    let h = `<div class="ask"><b class="kind">${esc(askTitle(d))}</b>`;
+    const sent = st.sent[d.id];
+    if (!busy && sent && sent.ask && d.ask && sent.ask === d.ask.id) {
+      return h + `<p class="q">${esc(tr('office.delivered'))}</p></div>`;
+    }
+    const unreachable = talk && !talk.channel;
+    if (d.ask && d.ask.questions.length) {
+      const many = d.ask.questions.length > 1;
+      let confirm = many;
+      d.ask.questions.forEach((q, i) => {
+        const on = st.picks[pickKey(d.ask, i)] || [];
+        if (q.multi) confirm = true;
+        h += `<p class="q">${esc(q.question)}${q.multi ? ` <small>${esc(tr('office.pickMany'))}</small>` : ''}</p><div class="opts">`;
+        q.options.forEach((o, n) => {
+          h +=
+            `<button ${attrs({ do: 'pick', key })} data-q="${i}" data-n="${n}" aria-pressed="${on.includes(n)}" class="${on.includes(n) ? 'on' : ''}" ${unreachable ? 'disabled' : off}>` +
+            `<i>${n + 1}</i><span><b>${esc(o.label)}</b>${o.description ? `<em>${esc(o.description)}</em>` : ''}</span></button>`;
+        });
+        h += `</div>`;
+      });
+      if (!unreachable) {
+        if (confirm) h += `<button class="pri" ${attrs({ do: 'answers', key })} ${off}>${esc(tr('office.sendAnswers'))}</button>`;
+        else h += field('ask:' + d.id, tr('office.otherAnswer'), { sid: d.id });
+      }
+    } else if (talk && talk.menu) {
+      // A permission or a plan, read off the session's own screen.
+      h += `<pre class="scr">${esc(menuBody(talk.menu.body))}</pre><div class="opts">`;
+      for (const o of talk.menu.options) {
+        if (o.text) continue;
+        h += `<button ${attrs({ do: 'menu', key })} data-n="${o.n}" ${off}><i>${o.n}</i><span><b>${esc(menuText(o.label))}</b></span></button>`;
+      }
+      h += `</div>`;
+      if (talk.menu.options.some((o) => o.text)) h += field('menu:' + d.id, tr('office.tellChange'), { sid: d.id });
+    } else {
+      if (d.ask && d.ask.plan) h += `<div class="plan">${rich(d.ask.plan)}</div>`;
+      else h += `<p class="q">${esc(askLine(d) || d.title)}</p>`;
+      if (talk) h += `<button class="pri" ${attrs({ do: 'open', key })}>${esc(tr('office.openToAnswer'))}</button>`;
+      return h + `</div>`;
+    }
+    if (unreachable) {
+      h += `<p class="hintline">${esc(tr('office.unreachable'))}</p><button class="pri" ${attrs({ do: 'open', key })}>${esc(tr('office.openToAnswer'))}</button>`;
+    }
+    return h + `</div>`;
+  }
+
+  function turnsHtml(turns, name) {
+    let h = '';
+    for (const x of turns) {
+      if (x.who === 'ask') {
+        for (const qa of x.qa) {
+          if (x.done) h += `<div class="turn qa"><span>${esc(qa.q)}</span><b>${esc(qa.a || '—')}</b></div>`;
+        }
+      } else h += `<div class="turn ${x.who}"><em>${esc(x.who === 'you' ? tr('office.you') : name)}</em><div>${rich(x.text)}</div></div>`;
+    }
+    return h;
+  }
+
+  function head(key, stateColor, stateText, sub) {
+    const name =
+      st.renaming === key
+        ? `<input data-draft="rename" maxlength="24" aria-label="${esc(tr('office.rename'))}">`
+        : `<button class="name" ${attrs({ do: 'rename', key })} title="${esc(tr('office.rename'))}">${esc(nameOf(key))} <small>✎</small></button>`;
+    return (
+      `<div class="dh"><div class="dt"><b>${name}<i style="--c:${stateColor}">● ${esc(stateText)}</i></b><span>${sub}</span></div>` +
       `<button class="x" data-do="close" title="Esc" aria-label="${esc(tr('mc.close'))}">✕</button></div>`
     );
   }
 
   function sessionDetail(key, s) {
-    let h = head(
-      key,
-      hex(L.statusColor(s.status)),
-      tr('status.' + s.status),
-      s.title || tr('live.untitled'),
-      esc(s.project) + (s.branch ? ' · ' + esc(s.branch) : '') + (s.worktree ? ' · ⑂ ' + esc(s.worktree) : '')
-    );
-    h += `<div class="bdgs">${badge(s.model, 'model')}${badge(s.effort, 'effort')}`;
-    if (s.mode && s.mode !== 'normal') h += badge(s.mode, 'mode');
-    if (s.permissionMode && s.permissionMode !== s.mode) h += badge(s.permissionMode, 'perm');
-    if (s.remote) h += badge(tr('live.remote'), 'remote');
-    if (s.tmux) h += badge('tmux', 'tmux');
-    if (s.job) h += badge('bg', 'bg');
-    h += `</div>`;
-    if (s.waiting) h += `<div class="askbox"><b>${esc(tr('live.waitingYou'))}</b>${s.question ? `<p>${esc(s.question)}</p>` : ''}</div>`;
+    const talk = st.talk[s.id];
+    let h = head(key, hex(L.statusColor(s.status)), tr('status.' + s.status), esc(s.title || s.project) + (s.title ? ' · ' + esc(s.project) : ''));
     if (s.window) h += meter(s.pct, hex(L.ctxColor(s.pct)), tr('mc.context', kfmt(s.tokens), kfmt(s.window)));
-    if (s.tasks) {
-      h += meter(Math.round((s.tasks.done / s.tasks.total) * 100), '#5b6172', tr('mc.tasks', s.tasks.done, s.tasks.total));
-      if (s.tasks.doing) h += `<div class="doing">▸ ${esc(s.tasks.doing)}</div>`;
-    }
-    if (s.activity) h += `<div class="act"><span class="v">${esc(verb(s.activity.verb))}</span> ${esc(s.activity.target)}</div>`;
-    if (s.lastPrompt) h += `<blockquote>${esc(s.lastPrompt)}</blockquote>`;
+    if (s.tasks) h += meter(Math.round((s.tasks.done / s.tasks.total) * 100), '#5b6172', (s.tasks.doing || tr('office.board')) + ` · ${s.tasks.done}/${s.tasks.total}`);
+    if (s.status === 'busy' && s.activity) h += `<div class="act"><span class="v">${esc(verb(s.activity.verb))}</span> ${esc(s.activity.target)}</div>`;
+    if (permText(s.permissionMode)) h += `<div class="perm">${esc(tr('office.hire.perm'))}: ${esc(permText(s.permissionMode))}</div>`;
     const running = s.agents.filter((a) => a.running);
-    if (s.agents.length) {
-      h += `<div class="sub">${esc(tr('mc.agents', running.length, s.agents.length - running.length))}</div><ul class="agents">`;
-      for (const a of running.concat(s.agents.filter((x) => !x.running).slice(0, 5))) {
+    if (running.length) {
+      h += `<ul class="agents">`;
+      for (const a of running) {
         h +=
-          `<li class="${a.running ? 'on' : ''}" style="--d:${a.depth}"><i></i><b>${esc(a.type)}</b>` +
-          `<span>${esc(a.activity ? verb(a.activity.verb) + ' ' + a.activity.target : a.description)}</span>` +
-          `<em>${a.tokens ? kfmt(a.tokens) : ''}</em></li>`;
+          `<li class="on" style="--d:${Math.max(0, a.depth - 1)}"><i></i><b>${esc(a.type)}</b>` +
+          `<span>${esc(a.description || (a.activity ? verb(a.activity.verb) + ' ' + a.activity.target : ''))}</span></li>`;
       }
       h += `</ul>`;
     }
-    const joinable = s.alive && s.tmux;
-    const resumeLabel = tr((s.kind && s.kind !== 'interactive') || joinable ? 'act.attach' : 'act.resume');
-    h += `<div class="acts"><button class="pri" data-do="resume">▶ ${esc(resumeLabel)}</button>`;
-    h += `<button data-do="files">${esc(tr('act.files'))}</button>`;
-    h += `<button data-do="transcript">${esc(tr('act.transcript'))}</button>`;
-    h += `<button data-do="menu" aria-label="${esc(tr('mc.more'))}" title="${esc(tr('mc.more'))}">⋯</button></div>`;
-    h += `<div class="meta">${esc(tr('mc.started', ago(s.startedAt)))} · ${esc(tr('mc.moved', ago(s.lastActivityAt)))}</div>`;
+    h += `<div class="talk">${talk ? turnsHtml(talk.turns, nameOf(key)) || `<p class="hintline">${esc(tr('office.noTalk'))}</p>` : ''}</div>`;
+    if (s.waiting) h += askHtml(key, s);
+    else if (talk && talk.channel) h += field(sayKey(key), tr('office.sayTo', nameOf(key)), { sid: s.id });
+    else if (talk) h += `<p class="hintline">${esc(tr('office.unreachable'))}</p>`;
+    return h + footer(key, s.pid > 0);
+  }
+
+  function footer(key, stoppable) {
+    let h = `<div class="foot"><button class="link" ${attrs({ do: 'open', key })}>${esc(tr('office.openTalk'))}</button>`;
+    if (realPeople()) h += `<button class="link" ${attrs({ do: 'pets', key })} aria-expanded="${st.petsOpen}">${esc(tr('office.pets'))}</button>`;
+    if (stoppable) h += `<button class="link fire" ${attrs({ do: 'fire', key })}>${esc(tr('office.fire'))}</button>`;
+    h += `</div>`;
+    if (st.petsOpen && realPeople()) {
+      const mine = st.pets[key] || [];
+      h += `<div class="pets">`;
+      for (const [coat, name] of [['fox', tr('office.pet.fox')], ['grey', tr('office.pet.grey')], ['snow', tr('office.pet.snow')]]) {
+        h += `<button ${attrs({ do: 'pet', key, coat })} aria-pressed="${mine.includes(coat)}" class="${mine.includes(coat) ? 'on' : ''}">${mine.includes(coat) ? '✓' : '+'} ${esc(name)}</button>`;
+      }
+      h += `</div>`;
+    }
     return h;
   }
 
   function jobDetail(key, j) {
-    let h = head(key, hex(L.jobColor(j)), jobState(j.state), j.name, esc(j.project) + ' · ' + esc(tr('mc.background')));
-    h += `<div class="bdgs">${badge('bg', 'bg')}${j.tokens ? badge(kfmt(j.tokens) + ' tok', 'model') : ''}</div>`;
-    if (j.blocked) {
-      h += `<div class="askbox"><b>${esc(tr('live.waitingYou'))}</b><p>${esc(j.needs || j.detail)}</p>`;
-      if (j.suggestedReply) h += `<div class="reply"><span>${esc(tr('mc.suggested'))}</span>${esc(j.suggestedReply)}</div>`;
-      h += `</div>`;
-    } else if (j.detail) h += `<div class="act">${esc(j.detail)}</div>`;
-    h += `<div class="acts"><button class="pri" data-do="attach">▶ ${esc(tr('act.attach'))}</button>`;
-    h += `<button data-do="logs">${esc(tr('act.jobLogs'))}</button>`;
-    h += `<button data-do="menu" aria-label="${esc(tr('mc.more'))}" title="${esc(tr('mc.more'))}">⋯</button></div>`;
-    h += `<div class="meta">${esc(tr('mc.moved', ago(j.updatedAt)))}</div>`;
-    return h;
+    let h = head(key, hex(L.jobColor(j)), jobState(j.state), esc(j.name) + ' · ' + esc(tr('mc.background')));
+    if (j.blocked) return h + askHtml(key, j) + footer(key, true);
+    if (j.detail) h += `<div class="turn claude"><div>${rich(j.detail)}</div></div>`;
+    return h + footer(key, true);
+  }
+
+  const sheet = (cls, title, body, extra) =>
+    `<div class="sheet ${cls}" role="dialog" aria-label="${esc(title)}"><header><b>${esc(title)}</b>${extra || ''}` +
+    `<button class="x" data-do="panel" data-panel="${esc(st.panel)}" title="Esc" aria-label="${esc(tr('mc.close'))}">✕</button></header>${body}</div>`;
+
+  function needList() {
+    return ((st.layout && st.layout.stations) || []).filter((s0) => L.poseFor(s0.kind, s0.data) === 'waiting');
+  }
+  // Everything that waits for an answer, answerable in one place.
+  function inboxHtml() {
+    const need = needList();
+    let h = '<div class="list">';
+    for (const s0 of need) {
+      const d = s0.data;
+      h += `<article><button class="who" ${attrs({ do: 'focus', key: s0.key })}><b>${esc(nameOf(s0.key))}</b><span>${esc(d.title || d.name || '')} · ${esc(d.project)}</span></button>${askHtml(s0.key, d)}</article>`;
+    }
+    if (!need.length) h += `<p class="none">${esc(tr('mc.noneWaiting'))}</p>`;
+    return sheet('inbox', tr('office.inbox'), h + '</div>');
   }
 
   function boardHtml() {
     const b = st.board || { todo: [], doing: [], done: [], more: {} };
-    const need = [];
-    for (const s0 of (st.layout && st.layout.stations) || []) {
-      if (L.poseFor(s0.kind, s0.data) !== 'waiting') continue;
-      const d = s0.data;
-      need.push({ key: s0.key, project: d.project, subject: d.question || d.needs || d.title || d.name });
-    }
     const col = (cls, title, cards, more) => {
       let h = `<section class="c-${cls}"><h3><span>${esc(title)}</span><b>${cards.length + (more || 0)}</b></h3><div class="cards">`;
       for (const c of cards) {
@@ -2280,48 +3264,97 @@
       if (more) h += `<p>${esc(tr('office.boardMore', more))}</p>`;
       return h + `</div></section>`;
     };
-    return (
-      `<div class="board" role="dialog" aria-label="${esc(tr('office.board'))}"><header><b>${esc(tr('office.board'))}</b>` +
-      `<button class="x" data-do="board" title="Esc" aria-label="${esc(tr('mc.close'))}">✕</button></header><div class="cols">` +
-      col('need', tr('mc.needYou'), need) +
-      col('todo', tr('office.todo'), b.todo, b.more.todo) +
-      col('doing', tr('office.doing'), b.doing, b.more.doing) +
-      col('done', tr('office.done'), b.done, b.more.done) +
-      `</div></div>`
+    return sheet(
+      'board',
+      tr('office.board'),
+      `<div class="cols">` +
+        col('todo', tr('office.todo'), b.todo, b.more.todo) +
+        col('doing', tr('office.doing'), b.doing, b.more.doing) +
+        col('done', tr('office.done'), b.done, b.more.done) +
+        `</div>`
     );
   }
 
+  function memoryHtml() {
+    const q = (st.drafts.find || '').trim().toLowerCase();
+    let h = '<div class="list">';
+    let shown = 0;
+    for (const s of st.memories || []) {
+      const items = s.items.filter((i) => !q || (i.name + ' ' + i.description + ' ' + s.project).toLowerCase().includes(q));
+      if (!items.length) continue;
+      h += `<h3>${esc(s.project)} <b>${s.items.length + (s.more || 0)}</b></h3><div class="books">`;
+      for (const i of items) {
+        shown++;
+        const use = st.memoryUse[i.file.split(/[\\/]/).pop()];
+        const c = ['#9c3b2a', '#2f5a8a', '#3f7a4f', '#a87620', '#5b3f78'][Math.floor(L.hash(i.type || 'x') * 5)];
+        h += `<button data-do="memory" data-file="${esc(i.file)}" style="--c:${c}"><b>${esc(i.name)}</b><span>${esc(i.description)}</span>${use ? `<em>${esc(tr(use.wrote ? 'office.memory.wrote' : 'office.memory.read', nameOf(use.key), ago(use.at)))}</em>` : ''}</button>`;
+      }
+      h += `</div>`;
+      if (s.more && !q) h += `<p class="hintline">${esc(tr('office.boardMore', s.more))}</p>`;
+    }
+    if (st.memories && !shown) h += `<p class="none">${esc(tr('office.noMemories'))}</p>`;
+    return sheet('memory', tr('office.memories'), h + '</div>', `<input data-draft="find" placeholder="${esc(tr('office.find'))}" aria-label="${esc(tr('office.find'))}">`);
+  }
+
+  function hireHtml() {
+    const cur = st.drafts['hire.cwd'] || st.places[0] || '';
+    let h = `<div class="form"><label>${esc(tr('office.hire.name'))}<input data-draft="hire.name" maxlength="24"></label>`;
+    h += `<label>${esc(tr('office.hire.where'))}<select data-draft="hire.cwd">`;
+    for (const p of st.places) h += `<option value="${esc(p)}" ${p === cur ? 'selected' : ''}>${esc(p.split(/[\\/]/).pop())} — ${esc(p)}</option>`;
+    h += `</select></label><label>${esc(tr('office.hire.perm'))}<select data-draft="hire.perm">`;
+    for (const [v, n] of [['', tr('office.perm.own')], ['manual', tr('office.perm.ask')], ['plan', tr('office.perm.plan')], ['acceptEdits', tr('office.perm.edits')]]) {
+      h += `<option value="${v}" ${v === (st.drafts['hire.perm'] || '') ? 'selected' : ''}>${esc(n)}</option>`;
+    }
+    h += `</select></label><label>${esc(tr('office.hire.task'))}<textarea data-draft="hire.task" rows="4"></textarea></label>`;
+    h += `<p class="hintline">${esc(tr('office.hire.note'))}</p>`;
+    h += `<button class="pri" data-do="send" data-id="hire" ${st.places.length ? '' : 'disabled'}>${esc(tr('office.hire.go'))}</button></div>`;
+    return sheet('hire', tr('office.hire'), h);
+  }
+
   let lastHud = '';
+  let hudTimer = null;
+  // Redraws nobody asked for (a poll, a reply arriving) wait while you type:
+  // dictation and accents compose in place, and must not lose their field.
+  // Likewise while a button is held down: replacing it between press and release
+  // makes the browser drop the click.
+  let pressing = 0;
+  let presses = 0;
+  hud.addEventListener('pointerdown', () => (pressing = ++presses), true);
+  // Let go after the click has been delivered. Each release ends its own press
+  // only: on a busy frame a late one would otherwise undo the press after it.
+  const released = () => {
+    const mine = pressing;
+    setTimeout(() => {
+      if (pressing === mine) pressing = 0;
+    }, 0);
+  };
+  for (const e of ['pointerup', 'pointercancel']) window.addEventListener(e, released, true);
+  // The window's own blur only: in the capture phase it would also hear every
+  // element losing focus, which is what pressing a button causes.
+  window.addEventListener('blur', (ev) => ev.target === window && released());
+  window.addEventListener('pointermove', (ev) => pressing && !ev.buttons && released(), true); // released outside
+  function renderSoon() {
+    if (!composing && !pressing && Date.now() - typedAt > 700) return renderHud();
+    clearTimeout(hudTimer);
+    hudTimer = setTimeout(renderSoon, pressing ? 60 : 400);
+  }
   function renderHud() {
     const sc = st.scene;
-    const tot = (sc && sc.totals) || { sessions: 0, waiting: 0, busy: 0, agents: 0, blocked: 0 };
-    const need = tot.waiting + (tot.blocked || 0);
-    let h = '';
-    h += `<div class="card tl"><b class="ttl">${esc(tr('office.title', st.officeName || tr('office.defaultName')))}<span>.</span></b>`;
-    h += `<p>${esc(tr('office.hint'))}</p>`;
-    h += `<div class="stats">`;
-    h += `<div class="stat"><b>${tot.sessions}</b><span>${esc(tr('mc.sessions'))}</span></div>`;
-    h += `<div class="stat busy"><b>${tot.busy}</b><span>${esc(tr('mc.busy'))}</span></div>`;
-    h += `<div class="stat agent"><b>${tot.agents}</b><span>${esc(tr('mc.agentsShort'))}</span></div>`;
-    h += `<div class="stat ${need ? 'warn' : ''}"><b>${need}</b><span>${esc(tr('mc.needYou'))}</span></div>`;
-    h += `</div>`;
+    const need = needList();
+    let h = `<div class="left"><div class="card tl"><b class="ttl">${esc(tr('office.title', st.officeName || tr('office.defaultName')))}<span>.</span></b>`;
     const g5 = gauge(tr('usage.session'), sc && sc.usage && sc.usage.five);
     const g7 = gauge(tr('usage.week'), sc && sc.usage && sc.usage.week);
     if (g5 || g7) h += `<div class="gauges">${g5}${g7}</div>`;
     h += `</div>`;
-
-    h += `<div class="tools">`;
-    const tool = (act, key, icon, label, cls, extra) =>
-      `<button data-do="${act}" class="${cls || ''}" title="${esc(label)} (${key})" aria-label="${esc(label)}"><i>${icon}</i><span>${esc(label)}</span>${extra || ''}</button>`;
-    h += tool('overview', 'Esc', '⌂', tr('mc.overview'), st.focus ? '' : 'on');
-    h += tool('board', 'B', '▦', tr('office.boardBtn'), st.boardOpen ? 'on' : '');
-    h += tool('arrange', 'O', '✥', tr('office.arrange'), st.arrange ? 'on' : '');
-    h += tool('daynight', 'N', st.day ? '☀' : '☾', tr(st.day ? 'office.day' : 'office.night'), 'hot');
-    h += tool('rotate', 'Space', '↻', tr('mc.rotate'), st.autoRotate && !st.calm ? 'on' : '');
-    if (need) h += tool('waiting', 'W', '!', tr('mc.nextWaiting'), 'warn', ` <b>${need}</b>`);
-    h += `<button data-do="sidebar" class="ghost">${esc(tr('mc.sidebar'))}</button>`;
-    h += `</div>`;
-
+    // What needs you comes first and stays until it is dealt with.
+    if (need.length && !st.panel) {
+      h += `<div class="needs"><b>${esc(tr('office.inbox'))}</b>`;
+      for (const s0 of need.slice(0, 5)) {
+        h += `<button class="${st.focus === s0.key ? 'on' : ''}" ${attrs({ do: 'focus', key: s0.key })}><b>${esc(nameOf(s0.key))}</b><span>${esc(askLine(s0.data) || askTitle(s0.data))}</span></button>`;
+      }
+      if (need.length > 1) h += `<button class="all" data-do="panel" data-panel="inbox">${esc(tr('office.answerAllBtn', need.length))}</button>`;
+      h += `</div>`;
+    }
     if (st.feed.length) {
       h += `<div class="feed">`;
       for (const f of st.feed) {
@@ -2329,9 +3362,22 @@
       }
       h += `</div>`;
     }
+    h += `</div>`;
+
+    h += `<div class="tools">`;
+    const tool = (act, key, icon, label, cls, extra) =>
+      `<button ${act.includes(':') ? `data-do="panel" data-panel="${act.slice(6)}"` : `data-do="${act}"`} class="${cls || ''}" title="${esc(label)} (${key})" aria-label="${esc(label)}"><i>${icon}</i><span>${esc(label)}</span>${extra || ''}</button>`;
+    if (st.focus) h += tool('overview', 'Esc', '⌂', tr('mc.overview'));
+    h += tool('panel:inbox', 'Q', '?', tr('office.inbox'), st.panel === 'inbox' ? 'on' : need.length ? 'warn' : '', need.length ? ` <b>${need.length}</b>` : '');
+    h += tool('panel:board', 'B', '▦', tr('office.boardBtn'), st.panel === 'board' ? 'on' : '');
+    h += tool('panel:memory', 'M', '▤', tr('office.memories'), st.panel === 'memory' ? 'on' : '');
+    h += tool('panel:hire', 'C', '+', tr('office.hire'), st.panel === 'hire' ? 'on' : '');
+    h += tool('arrange', 'O', '✥', tr('office.arrange'), st.arrange ? 'on icon' : 'icon');
+    h += tool('daynight', 'N', st.day ? '☀' : '☾', tr(st.day ? 'office.day' : 'office.night'), 'hot icon');
+    h += `</div>`;
 
     const d = entityData(st.focus);
-    if (d) h += `<aside class="detail">${st.focus.startsWith('job:') ? jobDetail(st.focus, d) : sessionDetail(st.focus, d)}</aside>`;
+    if (d && !st.panel) h += `<aside class="detail">${st.focus.startsWith('job:') ? jobDetail(st.focus, d) : sessionDetail(st.focus, d)}</aside>`;
 
     // The roster: everyone in the office, one chip each.
     if (st.layout && st.layout.stations.length) {
@@ -2342,41 +3388,66 @@
         const dot = s0.kind === 'job' ? hex(L.jobColor(data)) : hex(L.statusColor(data.status));
         h +=
           `<button class="chip ${pose === 'waiting' ? 'warn' : ''} ${st.focus === s0.key ? 'on' : ''}" ${attrs({ do: 'focus', key: s0.key })} ` +
-          `title="${esc((s0.kind === 'job' ? data.name : data.title) || '')}"><i style="--c:${dot}"></i>${esc(nameOf(s0.key))}` +
-          (s0.kind === 'job' ? '<em>bg</em>' : '') +
-          `</button>`;
+          `title="${esc((s0.kind === 'job' ? data.name : data.title) || '')}"><i style="--c:${dot}"></i>${esc(nameOf(s0.key))}</button>`;
       }
       h += `</div>`;
     }
 
-    if (sc && !sc.sessions.length && !(sc.jobs || []).length) {
-      h += `<div class="emptyst"><b>${esc(tr('office.empty'))}</b><span>${esc(tr('mc.emptyHint'))}</span>`;
-      if (tot.hidden) h += `<span>${esc(tr('mc.hidden', tot.hidden))}</span>`;
+    if (sc && !st.panel && !sc.sessions.length && !(sc.jobs || []).length) {
+      h += `<div class="emptyst"><b>${esc(tr('office.empty'))}</b><button class="pri" data-do="panel" data-panel="hire">+ ${esc(tr('office.hire'))}</button>`;
+      if (sc.totals.hidden) h += `<span>${esc(tr('mc.hidden', sc.totals.hidden))}</span>`;
       h += `</div>`;
     }
     if (!st.webgl) h += `<div class="emptyst"><b>${esc(tr('mc.noWebgl'))}</b><span>${esc(tr('mc.noWebglHint'))}</span></div>`;
     if (!sc) h += `<div class="emptyst"><b>${esc(tr('boot.loading'))}</b></div>`;
-    h += `<div class="keys"><kbd>←</kbd><kbd>→</kbd> ${esc(tr('mc.k.select'))} · <kbd>↵</kbd> ${esc(tr('mc.k.resume'))} · <kbd>W</kbd> ${esc(tr('mc.k.waiting'))} · <kbd>N</kbd> ${esc(tr('office.k.daynight'))} · <kbd>G</kbd> ${esc(tr('office.k.tune'))} · <kbd>Esc</kbd> ${esc(tr('mc.k.overview'))}</div>`;
-    if (st.boardOpen) h += boardHtml();
-    if (flashMsg) h += `<div class="flash">${esc(flashMsg)}</div>`;
+    if (st.panel === 'inbox') h += inboxHtml();
+    else if (st.panel === 'board') h += boardHtml();
+    else if (st.panel === 'memory') h += memoryHtml();
+    else if (st.panel === 'hire') h += hireHtml();
+    if (flashMsg) h += `<div class="flash" role="status">${esc(flashMsg)}</div>`;
 
     // Only touch the DOM when the HUD changed: a rewrite every tick would eat a
     // click that lands mid-rewrite and drop keyboard focus from its buttons.
     if (h === lastHud) return;
     const active = document.activeElement;
-    const activeDo = active && active.getAttribute && active.getAttribute('data-do');
-    const activeKey = active && active.getAttribute && active.getAttribute('data-key');
+    const had = active && hud.contains(active) ? active : null;
+    const draft = had && had.getAttribute('data-draft');
+    const caret = draft && had.selectionStart != null ? [had.selectionStart, had.selectionEnd] : null;
+    let sel = '';
+    if (draft) sel = `[data-draft="${CSS.escape(draft)}"]`;
+    else if (had) for (const a of ['do', 'key', 'panel', 'q', 'n', 'file', 'coat']) if (had.hasAttribute('data-' + a)) sel += `[data-${a}="${CSS.escape(had.getAttribute('data-' + a))}"]`;
+    const SCROLL = '.talk, .detail, .cards, .list, .roster';
+    const scrolls = [...hud.querySelectorAll(SCROLL)].map((el) => [el.className, el.scrollTop, el.scrollLeft, el.scrollHeight - el.scrollTop - el.clientHeight < 24]);
+    const wasFor = hud.__for;
     lastHud = h;
-    const scrolls = [...hud.querySelectorAll('.board .cards')].map((el) => el.scrollTop);
     hud.innerHTML = h;
-    if (scrolls.length) hud.querySelectorAll('.board .cards').forEach((el, i) => (el.scrollTop = scrolls[i] || 0));
-    if (activeDo) {
-      const sel = `[data-do="${CSS.escape(activeDo)}"]` + (activeKey ? `[data-key="${CSS.escape(activeKey)}"]` : '');
+    hud.__for = st.focus + '|' + st.panel;
+    for (const el of hud.querySelectorAll('[data-draft]')) {
+      if (el.tagName !== 'SELECT') el.value = st.drafts[el.getAttribute('data-draft')] || '';
+      grow(el);
+    }
+    // A conversation opens at its end and follows it, unless you scrolled up.
+    hud.querySelectorAll(SCROLL).forEach((el, i) => {
+      const o = scrolls[i];
+      const same = o && o[0] === el.className && wasFor === hud.__for;
+      if (el.className === 'talk' && (!same || o[3])) el.scrollTop = el.scrollHeight;
+      else if (same) {
+        el.scrollTop = o[1];
+        el.scrollLeft = o[2];
+      }
+    });
+    if (sel) {
       const back = hud.querySelector(sel);
-      if (back) back.focus({ preventScroll: true });
+      if (back) {
+        back.focus({ preventScroll: true });
+        if (caret && back.setSelectionRange) back.setSelectionRange(caret[0], caret[1]);
+      }
     }
   }
-  setInterval(renderHud, 5000);
+  setInterval(() => {
+    renderSoon();
+    drawLimits();
+  }, 5000);
 
   // ---- world labels -----------------------------------------------------------
   const proj = new THREE.Vector3();
@@ -2401,8 +3472,14 @@
     }
   }
 
+  const vacantLabel = makeLabel('vacant');
   const ICON = { waiting: '✋', typing: '⌨', watching: '▤', idle: '☕' };
   function updateLabels() {
+    if (room.door) {
+      // Over the door, where new people come in.
+      tmpV.set(room.W / 2 - DOOR_IN, 2.45, -room.D / 2);
+      placeLabel(vacantLabel, tmpV, DOOR, `<b>+ ${esc(tr('office.vacant'))}</b>`);
+    }
     const near = camera.position.distanceTo(controls.target) < 14;
     for (const s of stations.values()) {
       const d = s.data;
@@ -2411,24 +3488,26 @@
       const show = st.focus === s.key || st.hover === s.key;
       const sub = show
         ? `<i>${esc(s.kind === 'job' ? d.name : d.title || '')}</i>` +
-          (s.kind === 'session' && d.activity ? `<i class="v">${esc(verb(d.activity.verb))} ${esc(d.activity.target)}</i>` : '')
+          (s.kind === 'session' && d.activity && s.pose !== 'idle' ? `<i class="v">${esc(verb(d.activity.verb))} ${esc(d.activity.target)}</i>` : '')
         : '';
       const html =
         `<b style="--c:${hex(color)}">${esc(nameOf(s.key))}<small>${ICON[s.pose] || ''}</small>` +
-        `${s.kind === 'job' ? '<em>bg</em>' : ''}${more > 0 ? `<em>+${more}</em>` : ''}</b>` + sub;
+        `${s.kind === 'job' ? '<em>bg</em>' : ''}${more > 0 ? `<em>+${more}</em>` : ''}</b>` +
+        (s.say && s.say.until > Date.now() ? `<q>${esc(s.say.text)}</q>` : sub);
       s.label.classList.toggle('waiting', s.pose === 'waiting');
-      s.person.head.getWorldPosition(tmpV);
-      tmpV.y += s.pose === 'waiting' ? 0.78 : 0.58;
+      drawn(s).head.getWorldPosition(tmpV);
+      tmpV.y += s.human ? (s.human.state === 'seat' ? 0.36 : 0.45) : s.pose === 'waiting' ? 0.78 : 0.58;
       placeLabel(s.label, tmpV, s.key, html);
       for (const h of s.helpers.values()) {
         // From across the room the helpers' chips would cover the names that matter.
-        if (!near && !show) {
+        const speaks = h.say && h.say.until !== Infinity && h.say.until > Date.now();
+        if ((!near && !show && !speaks) || (h.leaving && !speaks)) {
           h.label.style.display = 'none';
           continue;
         }
-        h.person.head.getWorldPosition(tmpV);
-        tmpV.y += 0.48;
-        placeLabel(h.label, tmpV, s.key, `<b style="--c:#7fe3ff">${esc(nameOf('agent:' + h.agent.id))}<small>${esc(h.agent.type)}</small></b>`);
+        drawn(h).head.getWorldPosition(tmpV);
+        tmpV.y += h.human ? 0.34 : 0.48;
+        placeLabel(h.label, tmpV, s.key, `<b style="--c:#7fe3ff">${esc(h.name)}<small>${esc(h.agent.type)}</small></b>${speaks ? `<q>${esc(h.say.text)}</q>` : ''}`);
       }
     }
   }
@@ -2469,13 +3548,17 @@
     controls.update();
     updateOffset(dt);
     updateDayNight(dt);
+    updateParty(dt, t);
     updateWalls(dt);
 
     if (room.clock) {
       const now = new Date();
       const m = now.getMinutes() + now.getSeconds() / 60;
-      room.clock.min.rotation.z = -(m / 60) * Math.PI * 2;
-      room.clock.hour.rotation.z = -(((now.getHours() % 12) + m / 60) / 12) * Math.PI * 2;
+      // Poked too often it runs wild for a moment, then lands on the right time.
+      room.clock.spin = Math.max(0, room.clock.spin - dt / 5);
+      const wild = room.clock.spin * room.clock.spin * Math.PI * 24;
+      room.clock.min.rotation.z = -(m / 60) * Math.PI * 2 - wild;
+      room.clock.hour.rotation.z = -(((now.getHours() % 12) + m / 60) / 12) * Math.PI * 2 - wild / 12;
     }
     if (room.dust && !st.calm) {
       const a = room.dust.geometry.attributes.position;
@@ -2500,7 +3583,10 @@
       s.group.position.y = damp(s.group.position.y, drag && drag.key === s.key ? 0.35 : 0, 10, dt);
       s.group.rotation.y = damp(s.group.rotation.y, s.rotY, 5, dt);
 
-      animatePerson(s.person, s.pose, t, dt, s.seed);
+      if (s.human) updateHuman(s, dt, t);
+      else animatePerson(s.person, s.pose, t, dt, s.seed);
+      updatePets(s, dt);
+      updateHourglass(s.desk.hourglass, s.data, s.pose === 'typing', dt);
       const waiting = s.pose === 'waiting';
       const idle = s.pose === 'idle';
       const kind = waiting ? 'ask' : 'zz';
@@ -2510,13 +3596,18 @@
       s.bubble.visible = s.bubble.material.opacity > 0.02;
       s.bubble.position.y = (waiting ? 2.4 : 1.95) + (st.calm ? 0 : Math.sin(t * 3 + s.seed) * 0.05);
       s.bubble.position.z = waiting ? 1.05 : 0.8;
-      s.bubble.scale.setScalar(waiting ? 0.42 : 0.28);
+      if (s.human) {
+        s.bubble.position.x = waiting ? EXIT.x : 0;
+        s.bubble.position.y = (waiting ? 2.5 : 1.95) + (st.calm ? 0 : Math.sin(t * 3 + s.seed) * 0.05);
+        if (!waiting && s.human.trip) s.bubble.visible = false;
+      }
+      s.bubble.scale.setScalar(waiting ? 0.34 : 0.26);
 
       const focused = st.focus === s.key;
       const hovered = st.hover === s.key;
       const rm = s.ring.material;
       rm.opacity = damp(rm.opacity, focused || (drag && drag.over === s.key) ? 1 : hovered ? 0.5 : waiting ? 0.6 : 0, 8, dt);
-      rm.emissiveIntensity = 1.5 + (focused && !st.calm ? Math.sin(t * 4) * 0.6 : 0);
+      rm.emissiveIntensity = 0.55 + (focused && !st.calm ? Math.sin(t * 4) * 0.2 : 0);
       rm.color.setHex(waiting && !focused ? 0xffc24b : 0xff8a5c);
       rm.emissive.copy(rm.color);
       s.ring.visible = rm.opacity > 0.01;
@@ -2535,9 +3626,19 @@
       for (const h of s.helpers.values()) {
         h.grow = Math.min(1, h.grow + dt * 2);
         h.group.scale.setScalar(Math.max(0.001, 1 - Math.pow(1 - h.grow, 3)));
-        animatePerson(h.person, 'laptop', t, dt, h.seed);
+        if (h.human) updateHelper(s, h, dt, t);
+        else animatePerson(h.person, 'laptop', t, dt, h.seed);
+        if (h.gone) {
+          h.fade -= dt * 2;
+          if (h.fade <= 0) {
+            for (const [id, x] of s.helpers) if (x === h) s.helpers.delete(id);
+            disposeHelper(s, h);
+          }
+        }
       }
     }
+    updateLeavers(dt, t);
+    updateDoor(dt);
     updateFx(dt);
     shake.amp = damp(shake.amp, 0, 6, dt);
   }
@@ -2572,6 +3673,8 @@
       T = m.i18n || {};
       st.calm = !!m.reducedMotion || osReduced;
       st.seats = Array.isArray(m.seats) ? m.seats : [];
+      st.pets = m.pets && typeof m.pets === 'object' ? m.pets : {};
+      st.custom = m.names && typeof m.names === 'object' ? m.names : {};
       st.officeName = typeof m.officeName === 'string' ? m.officeName.slice(0, 40) : '';
       const q = m.quality === 'low' ? 'low' : 'high';
       if (q !== st.quality && renderer) {
@@ -2587,12 +3690,40 @@
       drawWhiteboard();
       buildTuning(); // after the strings arrive: its labels are translated
       renderHud();
+      vscode.postMessage({ type: 'memories' }); // how full the shelf is
     } else if (m.type === 'board' && m.board) {
       st.board = m.board;
-      if (st.boardOpen) renderHud();
+      if (st.panel === 'board') renderSoon();
+    } else if (m.type === 'talk') {
+      st.talk[m.sid] = { turns: m.turns || [], channel: m.channel || '', menu: m.menu || null };
+      renderSoon();
+    } else if (m.type === 'replied') {
+      onReplied(m);
+    } else if (m.type === 'memories') {
+      st.memories = m.shelves || [];
+      fillShelf();
+      renderSoon();
+    } else if (m.type === 'places') {
+      st.places = m.places || [];
+      renderHud();
+    } else if (m.type === 'hired') {
+      if (m.ok) {
+        for (const k of ['hire.name', 'hire.task']) delete st.drafts[k];
+        st.panel = '';
+      }
+      flash(tr(m.ok ? 'office.hired' : 'office.fail.failed'));
     } else if (m.type === 'scene' && m.scene) {
+      const before = st.scene;
       applyScene(m.scene);
-      if (st.boardOpen) vscode.postMessage({ type: 'board' });
+      if (st.panel === 'board') vscode.postMessage({ type: 'board' });
+      // Re-read a conversation only when it moved.
+      for (const s of m.scene.sessions) {
+        const p = before && before.sessions.find((x) => x.id === s.id);
+        const watched = st.focus === 'session:' + s.id || (st.panel === 'inbox' && s.waiting);
+        const moved = !p || p.lastActivityAt !== s.lastActivityAt || p.status !== s.status || p.waitingFor !== s.waitingFor;
+        if (watched && (moved || !st.talk[s.id])) askTalk(s.id);
+        if (!s.waiting) delete st.sent[s.id];
+      }
     }
   });
 

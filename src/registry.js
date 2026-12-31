@@ -74,6 +74,9 @@ function normalizeEntry(raw, alive, now) {
     sessionId,
     cwd,
     name: typeof raw.name === 'string' ? raw.name : '',
+    // Named by the user (--name, /rename) rather than generated.
+    named: !!raw.name && typeof raw.nameSource === 'string' && raw.nameSource !== 'auto',
+    waitingFor: typeof raw.waitingFor === 'string' ? raw.waitingFor.slice(0, 60) : '',
     // `status` is only meaningful while the process is running.
     status: alive ? String(raw.status || 'idle') : 'ended',
     version: typeof raw.version === 'string' ? raw.version : '',

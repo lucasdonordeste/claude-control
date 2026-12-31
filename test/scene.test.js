@@ -65,9 +65,7 @@ test('an empty or missing live payload is an empty scene', () => {
 });
 
 test('Mission Control can only reach the session and job actions', () => {
-  for (const a of ['resumeSession', 'sessionFiles', 'sessionMenu', 'openTranscript', 'killSession', 'jobAction', 'jobMenu']) {
-    assert.ok(scene.ACTIONS.has(a), a);
-  }
+  assert.deepEqual([...scene.ACTIONS].sort(), ['jobAction', 'killSession', 'resumeSession']);
   for (const a of ['fixSecret', 'cleanDir', 'archiveTranscripts', 'addPermission', 'setModel']) {
     assert.ok(!scene.ACTIONS.has(a), a + ' must not be reachable from the 3D view');
   }
@@ -87,4 +85,27 @@ test('board: every task by column, capped with the rest counted', () => {
 test('seats: malformed keys are dropped, other windows keep theirs', () => {
   assert.deepEqual(scene.mergeSeats(['session:b', 'session:a', 'bad', 7, 'job:../x'], ['session:a', 'job:j1']), ['session:b', 'session:a', 'job:j1']);
   assert.deepEqual(scene.mergeSeats('nope', undefined), []);
+});
+
+test('a waiting session carries its whole question; a busy one carries none', () => {
+  const ask = { id: 't1', tool: 'AskUserQuestion', plan: '', questions: [{ question: 'Q?', options: [{ label: 'A' }] }] };
+  const live = (waiting) => ({ groups: [{ sessions: [{ sessionId: 's1', waiting, ask, named: true, name: 'Zé' }] }] });
+  assert.equal(scene.build(live(true)).sessions[0].ask.questions[0].question, 'Q?');
+  assert.equal(scene.build(live(false)).sessions[0].ask, null);
+  assert.equal(scene.build(live(false)).sessions[0].label, 'Zé');
+});
+
+test('mergeNames: keeps well-formed keys, trims, and an empty name removes', () => {
+  let n = scene.mergeNames({ 'session:a': 'Ana', '../x': 'bad' }, 'session:b', '  Beto   Silva  ');
+  assert.deepEqual(n, { 'session:a': 'Ana', 'session:b': 'Beto Silva' });
+  n = scene.mergeNames(n, 'session:a', ' ');
+  assert.deepEqual(n, { 'session:b': 'Beto Silva' });
+  assert.deepEqual(scene.mergeNames(null, 'nope', 'x'), {});
+});
+
+test('mergePets: known coats only, once each, and none removes the entry', () => {
+  let p = scene.mergePets({ bad: ['fox'] }, 'session:a', ['snow', 'fox', 'fox', 'dragon']);
+  assert.deepEqual(p, { 'session:a': ['fox', 'snow'] });
+  p = scene.mergePets(p, 'session:a', []);
+  assert.deepEqual(p, {});
 });

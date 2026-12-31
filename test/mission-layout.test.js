@@ -44,7 +44,7 @@ test('the open workspace gets the first desks, background jobs the last', () => 
 test('an empty office still has a room', () => {
   const lay = L.officeLayout({ sessions: [] });
   assert.equal(lay.stations.length, 0);
-  assert.ok(lay.W >= 12 && lay.D >= 8.6);
+  assert.ok(lay.W >= 11 && lay.D >= 8.6);
 });
 
 test('names are stable and unique, even past the name list', () => {
@@ -74,14 +74,14 @@ test('poses follow the session state', () => {
   assert.equal(L.poseFor('session', null), 'idle');
 });
 
-test('only running helpers get a stool, at most three', () => {
+test('only running helpers get a table, at most two', () => {
   const agents = [
     { id: 'a', running: true }, { id: 'b', running: false }, { id: 'c', running: true },
     { id: 'd', running: true }, { id: 'e', running: true },
   ];
   const seats = L.helperSeats(agents);
-  assert.deepEqual(seats.map((x) => x.agent.id), ['a', 'c', 'd']);
-  assert.equal(new Set(seats.map((x) => x.seat)).size, 3);
+  assert.deepEqual(seats.map((x) => x.agent.id), ['a', 'c']);
+  assert.equal(new Set(seats.map((x) => x.seat)).size, 2);
   assert.deepEqual(L.helperSeats(undefined), []);
 });
 
@@ -144,4 +144,48 @@ test('a hand-made arrangement wins, newcomers follow in the default order', () =
 test('swapping two desks moves nobody else', () => {
   assert.deepEqual(L.swapOrder(['a', 'b', 'c', 'd'], 'a', 'd'), ['d', 'b', 'c', 'a']);
   assert.deepEqual(L.swapOrder(['a', 'b'], 'a', 'gone'), ['a', 'b']);
+});
+
+test('assignNames: a chosen name wins and nobody else gets it', () => {
+  const L2 = require('../media/mission-layout.js');
+  const keys = Array.from({ length: 12 }, (_, i) => 'session:' + i);
+  const taken = L2.assignNames(keys)[keys[3]];
+  const n = L2.assignNames(keys, { [keys[0]]: taken });
+  assert.equal(n[keys[0]], taken);
+  assert.equal(new Set(Object.values(n)).size, keys.length);
+});
+
+test('castFor: no doubles while the cast lasts, and nobody changes body', () => {
+  const L2 = require('../media/mission-layout.js');
+  const keys = ['a', 'b', 'c', 'd', 'e'];
+  const first = L2.castFor(L2.assignNames(keys));
+  const more = L2.castFor(L2.assignNames(keys.concat('f', 'g')), first);
+  for (const k of keys) assert.equal(more[k], first[k]);
+  assert.ok(new Set(Object.values(first)).size >= 4);
+});
+
+test('findPath: goes around furniture and gives up when walled in', () => {
+  const L2 = require('../media/mission-layout.js');
+  const desk = { x: 0, z: 0, w: 2, d: 1 };
+  const p = L2.findPath(12, 10, [desk], { x: 0, z: 2 }, { x: 0, z: -2 });
+  assert.ok(p.length > 2);
+  for (const c of p) assert.ok(Math.abs(c.x) > 1 || Math.abs(c.z) > 0.5);
+  assert.deepEqual(L2.findPath(12, 10, [{ x: 0, z: 0, w: 1, d: 40 }], { x: -3, z: 0 }, { x: 3, z: 0 }), []);
+});
+
+test('one session gets a small room, and the room grows with the team', () => {
+  const L2 = require('../media/mission-layout.js');
+  const of = (n) => L2.officeLayout({ sessions: Array.from({ length: n }, (_, i) => ({ id: 's' + i })) });
+  assert.ok(of(1).W < of(4).W && of(4).W <= of(10).W);
+  assert.ok(of(1).D < of(10).D);
+});
+
+test('events: tasks and memories send people on errands, once each', () => {
+  const L2 = require('../media/mission-layout.js');
+  const a = { sessions: [{ id: 's', tasks: { total: 2, done: 0, doing: 'x' }, memory: null }] };
+  const b = { sessions: [{ id: 's', tasks: { total: 2, done: 1, doing: 'y' }, memory: null }] };
+  const c = { sessions: [{ id: 's', tasks: { total: 2, done: 1, doing: 'y' }, memory: { file: 'm.md', verb: 'reading', at: 5 } }] };
+  assert.deepEqual(L2.diffEvents(a, b).map((e) => [e.kind, e.text]), [['tasks', 'y']]);
+  assert.deepEqual(L2.diffEvents(b, c).map((e) => [e.kind, e.text]), [['memory', 'm.md']]);
+  assert.deepEqual(L2.diffEvents(c, c), []);
 });

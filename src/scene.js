@@ -44,6 +44,25 @@ function agentNode(a) {
   };
 }
 
+// The question on the table, whole: the office answers it, so it needs every
+// option. Only a waiting session carries one.
+function askNode(a) {
+  if (!a || typeof a !== 'object') return null;
+  return {
+    id: str(a.id, 80),
+    tool: str(a.tool, 40),
+    plan: str(a.plan, 6000),
+    questions: Array.isArray(a.questions) ? a.questions : [],
+  };
+}
+
+// The last memory this session took from the shelf, or put on it. MEMORY.md is
+// the index, not a memory.
+function memoryNode(recent) {
+  const m = (Array.isArray(recent) ? recent : []).find((r) => r && r.memory && r.target !== 'MEMORY.md');
+  return m ? { file: str(m.target, 120), verb: str(m.verb, 24), at: num(m.at) } : null;
+}
+
 function sessionNode(s, group) {
   const status = s.waiting ? 'waiting' : STATUS.has(s.status) ? s.status : 'idle';
   const tasks = s.tasks && num(s.tasks.total)
@@ -59,6 +78,11 @@ function sessionNode(s, group) {
     alive: s.alive !== false,
     waiting: !!s.waiting,
     question: str(s.question, 200),
+    ask: s.waiting ? askNode(s.ask) : null,
+    waitingFor: str(s.waitingFor, 60),
+    label: s.named ? str(s.name, 24) : '',
+    memory: memoryNode(s.recent),
+    recent: (Array.isArray(s.recent) ? s.recent : []).slice(0, 8).map(activityOf).filter(Boolean),
     activity: activityOf(s.activity),
     model: str(s.model, 40),
     effort: str(s.effort, 16),
@@ -86,8 +110,10 @@ function sessionNode(s, group) {
 
 // usage: the raw /usage payload (five_hour / seven_day); burn: metrics.burnRate
 // output per window. Either may be null — the HUD then just leaves the gauge out.
-function gauge(win, burn) {
+function gauge(win, burn, now) {
   if (!win || win.utilization == null) return null;
+  // Renewed since it was read: that percentage belongs to the previous window.
+  if (Date.parse(win.resets_at) <= now) return null;
   return {
     pct: Math.max(0, Math.min(100, Math.round(num(win.utilization)))),
     resetsAt: str(win.resets_at, 40),
@@ -135,7 +161,7 @@ function build(live, usage, burn, now) {
       tokens: sessions.reduce((n, s) => n + s.tokens, 0),
       blocked: num(live.blocked),
     },
-    usage: { five: gauge(u.five_hour, b.five), week: gauge(u.seven_day, b.week) },
+    usage: { five: gauge(u.five_hour, b.five, num(now) || Date.now()), week: gauge(u.seven_day, b.week, num(now) || Date.now()) },
   };
 }
 
@@ -165,10 +191,37 @@ function mergeSeats(next, prev) {
   return [...new Set([...clean(next), ...clean(prev)])].slice(0, 200);
 }
 
+// Names given to people in the office, by station key. An empty name removes it.
+const NAMES_MAX = 200;
+function mergeNames(prev, key, name) {
+  const out = {};
+  const old = prev && typeof prev === 'object' ? Object.entries(prev) : [];
+  for (const [k, v] of old) if (SEAT_RE.test(k) && typeof v === 'string' && v) out[k] = v.slice(0, 24);
+  if (typeof key === 'string' && SEAT_RE.test(key)) {
+    const n = String(name == null ? '' : name).replace(/\s+/g, ' ').trim().slice(0, 24);
+    delete out[key];
+    if (n) out[key] = n;
+  }
+  return Object.fromEntries(Object.entries(out).slice(-NAMES_MAX));
+}
+
+// Pets, by the station key of whoever adopted them: one of each coat at most.
+const COATS = ['fox', 'grey', 'snow'];
+function mergePets(prev, key, coats) {
+  const out = {};
+  const clean = (l) => COATS.filter((c) => Array.isArray(l) && l.includes(c));
+  for (const [k, v] of prev && typeof prev === 'object' ? Object.entries(prev) : []) {
+    if (SEAT_RE.test(k) && clean(v).length) out[k] = clean(v);
+  }
+  if (typeof key === 'string' && SEAT_RE.test(key)) {
+    delete out[key];
+    if (clean(coats).length) out[key] = clean(coats);
+  }
+  return Object.fromEntries(Object.entries(out).slice(-NAMES_MAX));
+}
+
 // The webview may only ask Mission Control's host for these, and each one is
 // forwarded to the sidebar's handler, which already validates its arguments.
-const ACTIONS = new Set([
-  'resumeSession', 'sessionFiles', 'sessionMenu', 'openTranscript', 'killSession', 'jobAction', 'jobMenu',
-]);
+const ACTIONS = new Set(['resumeSession', 'jobAction', 'killSession']);
 
-module.exports = { build, board, mergeSeats, sessionNode, agentNode, jobNode, pctOf, ACTIONS };
+module.exports = { build, board, mergeSeats, mergeNames, mergePets, sessionNode, agentNode, jobNode, pctOf, ACTIONS };

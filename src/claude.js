@@ -18,6 +18,8 @@ const gitdiff = require('./gitdiff');
 const worktree = require('./worktree');
 const jobs = require('./jobs');
 const scene = require('./scene');
+const reply = require('./reply');
+const memory = require('./memory');
 
 module.exports = {
   // settings + fs helpers
@@ -73,6 +75,8 @@ module.exports = {
   // background sessions (claude --bg) and the Mission Control scene graph
   jobs,
   scene,
+  reply,
+  memory,
   agentTree: agents.listAgents,
   runningAgents: agents.runningCount,
 };

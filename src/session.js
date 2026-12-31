@@ -34,6 +34,7 @@ const LARGE_WINDOW = 1000000;
 // save us from. Under-reading only costs window auto-detection accuracy, which
 // is persisted per model anyway.
 const TAIL_BYTES = 256 * 1024;
+const TAIL_MAX = 16 * 1024 * 1024;
 
 // Tools whose whole purpose is to hand control back to the user. A `tool_use` of
 // one of these with no matching `tool_result` means the session is blocked
@@ -135,13 +136,15 @@ function toolActivity(name, input) {
   // single row, so collapse whitespace before truncating or the tail of a
   // heredoc ends up rendered as the "current activity".
   const one = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
+  // One of Claude's own memory files (~/.claude/projects/<project>/memory/x.md).
+  const mem = (p) => (/[\\/]projects[\\/][^\\/]+[\\/]memory[\\/][^\\/]+\.md$/.test(String(p || '')) ? { memory: true } : {});
   switch (name) {
     case 'Edit':
     case 'Write':
     case 'NotebookEdit':
-      return { verb: 'editing', target: base(i.file_path) };
+      return { verb: 'editing', target: base(i.file_path), ...mem(i.file_path) };
     case 'Read':
-      return { verb: 'reading', target: base(i.file_path) };
+      return { verb: 'reading', target: base(i.file_path), ...mem(i.file_path) };
     case 'Bash':
       return { verb: 'running', target: one(i.command, 60) };
     case 'Grep':
@@ -253,7 +256,13 @@ function latestSessionInfo(text) {
           if (!lastTool) lastTool = call;
           if (recentTools.length < RECENT_TOOLS) recentTools.push(call);
           if (!pendingAsk && ASK_TOOLS.has(b.name) && !answered.has(b.id)) {
-            pendingAsk = { tool: String(b.name), question: askQuestionText(b.name, b.input) };
+            pendingAsk = {
+              tool: String(b.name),
+              question: askQuestionText(b.name, b.input),
+              id: String(b.id || ''),
+              questions: askQuestions(b.name, b.input),
+              plan: b.name === 'ExitPlanMode' ? String((b.input && b.input.plan) || '').slice(0, 6000) : '',
+            };
           }
         }
       }
@@ -308,6 +317,75 @@ function askQuestionText(tool, input) {
   return '';
 }
 
+// Pure: the whole call, normalised — what an answer UI needs to draw it.
+function askQuestions(tool, input) {
+  const qs = tool === 'AskUserQuestion' && input && Array.isArray(input.questions) ? input.questions : [];
+  return qs.slice(0, 6).map((q) => ({
+    header: String((q && q.header) || '').slice(0, 40),
+    question: String((q && q.question) || '').slice(0, 600),
+    multi: !!(q && q.multiSelect),
+    options: (q && Array.isArray(q.options) ? q.options : []).slice(0, 9).map((o) => ({
+      label: String((o && o.label) || '').slice(0, 160),
+      description: String((o && o.description) || '').slice(0, 300),
+    })),
+  }));
+}
+
+// Pure: the readable half of a transcript tail — what you said, what Claude
+// said, and every question with the answer it got. Tool calls, their output and
+// injected context are left out: this is for following and continuing a
+// conversation, not for auditing it.
+const TURN_MAX = 3000;
+function conversationFrom(text, max) {
+  const out = [];
+  const asks = new Map();
+  for (const line of String(text || '').split('\n')) {
+    if (!line) continue;
+    let o;
+    try {
+      o = JSON.parse(line);
+    } catch (e) {
+      continue; // the first line of a tail is usually cut
+    }
+    if (!o || o.isSidechain || o.isMeta || o.isCompactSummary) continue;
+    if (o.type !== 'user' && o.type !== 'assistant') continue;
+    const at = Date.parse(o.timestamp) || 0;
+    const content = o.message && o.message.content;
+    const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : [];
+    for (const b of blocks) {
+      if (!b || typeof b !== 'object') continue;
+      if (b.type === 'text') {
+        const s = String(b.text || '').trim();
+        // User entries also carry reminders and command output, always in tags.
+        if (!s || (o.type === 'user' && /^(<[a-z][\w-]*[>\s]|\[Request interrupted)/i.test(s))) continue;
+        const who = o.type === 'user' ? 'you' : 'claude';
+        const last = out[out.length - 1];
+        if (who === 'claude' && last && last.who === who && last.text.length + s.length < TURN_MAX) {
+          last.text += '\n\n' + s;
+          last.at = at || last.at;
+        } else out.push({ who, text: s.length > TURN_MAX ? s.slice(0, TURN_MAX - 1) + '…' : s, at });
+      } else if (b.type === 'tool_use' && b.name === 'AskUserQuestion') {
+        const qa = { who: 'ask', at, qa: askQuestions(b.name, b.input).map((q) => ({ q: q.question, a: '' })) };
+        asks.set(b.id, qa);
+        out.push(qa);
+      } else if (b.type === 'tool_result' && asks.has(b.tool_use_id)) {
+        const qa = asks.get(b.tool_use_id);
+        const answers = (o.toolUseResult && o.toolUseResult.answers) || {};
+        qa.done = true;
+        for (const x of qa.qa) x.a = String(answers[x.q] == null ? '' : answers[x.q]).slice(0, 600);
+      }
+    }
+  }
+  return out.slice(-(max || 24));
+}
+function conversation(cwd, sessionId, max) {
+  try {
+    return conversationFrom(readTail(transcriptPath(cwd, sessionId), 1024 * 1024), max);
+  } catch (e) {
+    return [];
+  }
+}
+
 // Claude Code encodes a workspace path into a directory name by replacing every
 // non-alphanumeric character with '-' (e.g. /a/b_c -> -a-b-c).
 function encodeProjectDir(root) {
@@ -351,7 +429,13 @@ function readSessionInfo(file) {
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.info;
   let info = null;
   try {
-    info = latestSessionInfo(readTail(file, TAIL_BYTES));
+    // One pasted screenshot can fill the usual tail on its own, and the last usage
+    // sits before it: read further back rather than report an empty context.
+    for (let n = TAIL_BYTES; !info && n <= TAIL_MAX; n *= 4) {
+      info = latestSessionInfo(readTail(file, n));
+      if (n >= st.size) break;
+    }
+    if (!info && hit) info = hit.info;
   } catch (e) {
     info = null;
   }
@@ -446,7 +530,9 @@ function tasksForSession(sessionId) {
 // Pure: merges a registry entry with what we parsed out of its transcript into
 // the single shape the panel and the status bar both consume.
 function composeSession(entry, info, tasks, window) {
-  const waiting = !!(info && info.pendingAsk);
+  // The registry also says "waiting" for what never reaches the transcript:
+  // permission prompts and other dialogs.
+  const waiting = !!(info && info.pendingAsk) || (!!entry.alive && entry.status === 'waiting');
   return {
     // identity
     sessionId: entry.sessionId,
@@ -466,6 +552,10 @@ function composeSession(entry, info, tasks, window) {
     waiting,
     question: (info && info.pendingAsk && info.pendingAsk.question) || '',
     askTool: (info && info.pendingAsk && info.pendingAsk.tool) || '',
+    ask: (info && info.pendingAsk) || null,
+    waitingFor: waiting ? entry.waitingFor || '' : '',
+    named: !!entry.named,
+    waitingSince: waiting ? entry.statusUpdatedAt || entry.updatedAt || 0 : 0,
     activity: (info && info.lastTool) || null,
     recent: (info && info.recentTools) || [],
     permissionMode: (info && info.permissionMode) || '',
@@ -530,6 +620,9 @@ module.exports = {
   tasksForSession,
   editedFiles,
   allSessions,
+  askQuestions,
+  conversationFrom,
+  conversation,
   CONTEXT_WINDOW,
   // exported for unit tests
   toolActivity,

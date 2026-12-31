@@ -41,7 +41,7 @@
   // to back, people on the outside), like a real open-plan floor. The lounge —
   // sofa, rug, bookshelf — takes the strip along the left wall, the windows run
   // along the back wall. Sizes are in metres-ish scene units.
-  const DESK_DX = 2.9; // centre to centre along a row: desk + room for a helper's stool
+  const DESK_DX = 3.5; // centre to centre along a row: desk + a helper's table on each side
   const PAIR_DZ = 4.8; // centre to centre between facing pairs: two chairs and an aisle
   const LOUNGE_W = 4.2;
 
@@ -84,15 +84,16 @@
   function officeLayout(scene, arranged) {
     const order = stationOrder(scene, arranged);
     const n = order.length;
-    const cols = Math.max(2, Math.min(5, Math.ceil(Math.sqrt(Math.max(1, n) * 1.3))));
+    // The room fits the team, and grows with it.
+    const cols = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(Math.max(1, n) * 1.3))));
     const rows = Math.max(1, Math.ceil(n / cols));
     const pairs = Math.ceil(rows / 2);
-    const W = Math.max(12, LOUNGE_W + cols * DESK_DX + 1.2);
+    const W = Math.max(11, LOUNGE_W + cols * DESK_DX + 1.2);
     const D = Math.max(8.6, 2.4 + pairs * PAIR_DZ + 1.2);
     const x0 = -W / 2 + LOUNGE_W + DESK_DX / 2;
     // The desk block is centred front-to-back, nudged toward the windows.
     const z0 = -((pairs - 1) * PAIR_DZ) / 2 - 0.5;
-    const stations = order.map((o, i) => {
+    const place = (i) => {
       const row = Math.floor(i / cols);
       const col = i % cols;
       const pair = Math.floor(row / 2);
@@ -102,14 +103,12 @@
       // sits at +z looking toward the monitor at -z.
       const front = row % 2 === 0;
       return {
-        key: o.key,
-        kind: o.kind,
-        data: o.data,
         x: x0 + col * DESK_DX,
         z: front ? zc + 0.55 : zc - 0.55,
         rotY: front ? 0 : Math.PI,
       };
-    });
+    };
+    const stations = order.map((o, i) => ({ key: o.key, kind: o.kind, data: o.data, ...place(i) }));
     return {
       W,
       D,
@@ -121,14 +120,12 @@
     };
   }
 
-  // Where a session's running subagents sit, in the station's local frame:
-  // a stool either side of the desk, then one behind. Past three, the rest are
-  // a count on the label — a crowd around one desk reads as noise.
+  // Where a session's running subagents sit, in the station's local frame: each at
+  // a small table of their own, either side of the desk. Past two, the rest are a
+  // count on the label — a crowd around one desk reads as noise.
   const HELPER_SEATS = [
-    // rotY turns a helper (who faces -z) toward the desk.
-    { x: 1.12, z: 0.35, rotY: Math.PI / 2.6 },
-    { x: -1.12, z: 0.35, rotY: -Math.PI / 2.6 },
-    { x: 0.6, z: 1.7, rotY: 0.3 },
+    { x: 1.32, z: 0.5, rotY: 0 },
+    { x: -1.32, z: 0.5, rotY: 0 },
   ];
   function helperSeats(agents) {
     const running = (agents || []).filter((a) => a.running).slice(0, HELPER_SEATS.length);
@@ -142,10 +139,16 @@
     'Ravi', 'Bia', 'Gael', 'Zoe', 'Enzo', 'Lia', 'Rui', 'Duda', 'Ivo', 'Ana', 'Leo', 'Maya',
     'Tito', 'Cléo', 'Noah', 'Sol', 'Hugo', 'Alba', 'Vini', 'Kira',
   ];
-  function assignNames(keys) {
-    const used = new Set();
+  // `given`: names chosen by hand or with --name; nobody else gets one of those.
+  function assignNames(keys, given) {
+    const mine = given || {};
+    const used = new Set(keys.map((k) => mine[k]).filter(Boolean));
     const out = Object.create(null);
     for (const k of keys.slice().sort()) {
+      if (mine[k]) {
+        out[k] = mine[k];
+        continue;
+      }
       let i = Math.floor(hash(k) * NAMES.length);
       let name = NAMES[i];
       let tries = 0;
@@ -157,6 +160,114 @@
       if (used.has(name)) name = NAMES[i] + ' ' + (tries + 1);
       used.add(name);
       out[k] = name;
+    }
+    return out;
+  }
+
+  // Which of the ten characters plays each person. The name picks the half of the
+  // cast, the id the character, and nobody is doubled until everyone is in.
+  const CAST = { f: [0, 1, 2, 3, 4], m: [5, 6, 7, 8, 9] };
+  const NAMES_F = new Set([
+    'Vera', 'Mia', 'Luna', 'Nina', 'Lara', 'Iris', 'Bia', 'Zoe', 'Lia', 'Duda', 'Ana', 'Maya', 'Cléo', 'Sol', 'Alba', 'Kira',
+  ]);
+  function castFor(names, prev) {
+    const out = Object.create(null);
+    const count = new Array(10).fill(0);
+    const keys = Object.keys(names).sort();
+    for (const k of keys) {
+      // Whoever is already in the room keeps their body.
+      if (prev && prev[k] != null) count[(out[k] = prev[k])]++;
+    }
+    for (const k of keys) {
+      if (out[k] != null) continue;
+      const pool = NAMES_F.has(names[k]) ? CAST.f : NAMES.includes(names[k]) ? CAST.m : hash(k) < 0.5 ? CAST.f : CAST.m;
+      const start = Math.floor(hash(k + ':cast') * pool.length);
+      let best = pool[start];
+      for (let i = 0; i < pool.length; i++) {
+        const c = pool[(start + i) % pool.length];
+        if (count[c] < count[best]) best = c;
+      }
+      out[k] = best;
+      count[best]++;
+    }
+    return out;
+  }
+
+  // Walking: A* over a coarse floor grid around the furniture, then the corners
+  // the walker does not need are pulled out. `blocks` are { x, z, w, d } rects.
+  const CELL = 0.3;
+  const BODY = 0.24;
+  function findPath(W, D, blocks, from, to) {
+    const nx = Math.max(2, Math.floor((W - 0.5) / CELL));
+    const nz = Math.max(2, Math.floor((D - 0.5) / CELL));
+    const px = (i) => (i - (nx - 1) / 2) * CELL;
+    const pz = (j) => (j - (nz - 1) / 2) * CELL;
+    const hit = (x, z) =>
+      blocks.some((b) => Math.abs(x - b.x) < b.w / 2 + BODY && Math.abs(z - b.z) < b.d / 2 + BODY);
+    const free = new Uint8Array(nx * nz);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) free[j * nx + i] = hit(px(i), pz(j)) ? 0 : 1;
+    const nearest = (p) => {
+      let best = -1;
+      let bd = Infinity;
+      for (let k = 0; k < free.length; k++) {
+        if (!free[k]) continue;
+        const d = Math.hypot(px(k % nx) - p.x, pz(Math.floor(k / nx)) - p.z);
+        if (d < bd) {
+          bd = d;
+          best = k;
+        }
+      }
+      return best;
+    };
+    const a = nearest(from);
+    const b = nearest(to);
+    if (a < 0 || b < 0) return [];
+    const g = new Float32Array(free.length).fill(Infinity);
+    const came = new Int32Array(free.length).fill(-1);
+    const h = (k) => Math.hypot((k % nx) - (b % nx), Math.floor(k / nx) - Math.floor(b / nx));
+    const open = [a];
+    const closed = new Uint8Array(free.length);
+    g[a] = 0;
+    while (open.length) {
+      let oi = 0;
+      for (let i = 1; i < open.length; i++) if (g[open[i]] + h(open[i]) < g[open[oi]] + h(open[oi])) oi = i;
+      const k = open.splice(oi, 1)[0];
+      if (k === b) break;
+      if (closed[k]) continue;
+      closed[k] = 1;
+      const x = k % nx;
+      const z = Math.floor(k / nx);
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const X = x + dx;
+          const Z = z + dz;
+          if ((!dx && !dz) || X < 0 || Z < 0 || X >= nx || Z >= nz) continue;
+          const n = Z * nx + X;
+          // No cutting a corner diagonally between two pieces of furniture.
+          if (!free[n] || !free[z * nx + X] || !free[Z * nx + x]) continue;
+          const c = g[k] + Math.hypot(dx, dz);
+          if (c < g[n]) {
+            g[n] = c;
+            came[n] = k;
+            open.push(n);
+          }
+        }
+      }
+    }
+    if (a !== b && came[b] < 0) return [];
+    const cells = [];
+    for (let k = b; k >= 0; k = came[k]) cells.unshift({ x: px(k % nx), z: pz(Math.floor(k / nx)) });
+    const clear = (p, q) => {
+      const n = Math.ceil(Math.hypot(q.x - p.x, q.z - p.z) / 0.12);
+      for (let i = 0; i <= n; i++) if (hit(p.x + ((q.x - p.x) * i) / n, p.z + ((q.z - p.z) * i) / n)) return false;
+      return true;
+    };
+    const out = [cells[0]];
+    for (let i = 0; i < cells.length - 1; ) {
+      let j = cells.length - 1;
+      while (j > i + 1 && !clear(cells[i], cells[j])) j--;
+      out.push(cells[j]);
+      i = j;
     }
     return out;
   }
@@ -225,6 +336,12 @@
           ev.push({ kind: 'activity', sid: id, name, verb: s.activity.verb, text: s.activity.target });
         }
       }
+      const m = s.memory;
+      if (m && (!p.memory || p.memory.at !== m.at || p.memory.file !== m.file)) {
+        ev.push({ kind: 'memory', sid: id, name, verb: m.verb, text: m.file });
+      } else if (s.tasks && (!p.tasks || p.tasks.total !== s.tasks.total || p.tasks.done !== s.tasks.done || p.tasks.doing !== s.tasks.doing)) {
+        ev.push({ kind: 'tasks', sid: id, name, text: s.tasks.doing, done: s.tasks.done, total: s.tasks.total });
+      }
       if (p.status === 'busy' && s.status === 'idle') ev.push({ kind: 'idle', sid: id, name });
       const pAgents = new Map((p.agents || []).map((a) => [a.id, a]));
       for (const a of s.agents || []) {
@@ -262,7 +379,7 @@
 
   const api = {
     hash, statusColor, ctxColor, jobColor, visibleAgents, diffEvents, focusOrder, STATUS_COLOR,
-    officeLayout, stationOrder, swapOrder, helperSeats, assignNames, lookFor, poseFor, NAMES, HELPER_SEATS,
+    castFor, findPath, officeLayout, stationOrder, swapOrder, helperSeats, assignNames, lookFor, poseFor, NAMES, HELPER_SEATS,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CCMission = api;

@@ -1,4 +1,5 @@
 {
+  "config.language": "Idioma do Claude Control. \"auto\" segue o editor. Recarregue a janela depois de mudar.",
   "command.refresh.title": "Atualizar",
   "command.showLive.title": "Ver sessões ao vivo",
   "command.doctor.title": "Rodar diagnóstico",

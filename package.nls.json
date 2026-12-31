@@ -1,4 +1,5 @@
 {
+  "config.language": "Language of Claude Control. \"auto\" follows the editor. Reload the window after changing it.",
   "command.refresh.title": "Refresh",
   "command.showLive.title": "Show live sessions",
   "command.doctor.title": "Run health checks",

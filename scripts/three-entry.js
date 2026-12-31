@@ -14,3 +14,6 @@ export { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 export { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 // The live tuning panel (G in the office): exposure, light, environment, fog, bloom.
 export { GUI } from 'lil-gui';
+// The people: rigged GLB characters, cloned per desk.
+export { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+export { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';

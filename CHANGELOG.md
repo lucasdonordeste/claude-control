@@ -4,6 +4,77 @@ All notable changes to **Claude Control** are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.0]
+
+You can now work from the Agent Office: read a conversation, answer Claude and
+send it work without leaving the room.
+
+### Added
+
+- **Answer Claude from the office.** Questions appear with their real options,
+  descriptions and a field for your own answer, on the person's panel and all
+  together in *Questions for you* (**Q**). Multiple-choice and multi-question
+  prompts work too. For sessions in tmux, permission requests and plans are
+  shown as they are on screen and can be answered as well.
+- **Talk to a session.** The panel shows the conversation, including past
+  questions and what was answered, with a message field. This reaches sessions
+  in tmux or in a terminal of the same window; others offer to open the
+  conversation instead. Every send is checked against the session's current
+  state first, so a message can never press a button on a dialog.
+- **Realistic people.** Ten rigged, motion-captured characters type, lean back,
+  stand up and wave when they need you. When a session starts a subagent, its
+  person walks over and explains the task; the helper reports back before
+  leaving, and new sessions walk in from the door.
+- **An hourglass on every desk** is that session's context: the sand runs out as
+  the window fills, and the glass is turned when it is compacted.
+- **The bookshelf holds Claude's memories**, one book each. Click it (**M**) to
+  search and open them.
+- **The 5-hour and weekly limits hang on the wall**, under the clock.
+- **New agent** (**C**, or the door): name, folder, first
+  task and how much it may do without asking, started in a terminal here.
+- **Dismiss an agent.** Ends the real session, after a confirmation; the
+  conversation is kept and can be resumed. The person walks out of the door.
+- **The office fits the team.** One session, one desk, and the room grows as you
+  hire. Every subagent has a table and a laptop of its own.
+- **Errands that mean something.** When a session's tasks change, its person goes
+  to the whiteboard. When it reads or writes a memory, they take that book from
+  the shelf, and the shelf list shows who used it. A full shelf grows a second
+  and third bookcase.
+- **Breaks.** Idle people sit on the sofa or pour a glass of water.
+- **Pets.** Adopt up to three foxes per agent. They follow their person around.
+- **Language setting** (`claudeControl.language`): English or Portuguese,
+  whatever the editor uses. Claude Code's own permission prompts are translated
+  in the office as well.
+- A few easter eggs.
+- **Rename anyone** by clicking their name. Sessions named with `--name` or
+  `/rename` use that name.
+
+### Changed
+
+- Limits and context read as **used**, everywhere in the office.
+- After installing or updating, the office opens once, together with this
+  project's page in the browser, the first time a Claude session is running.
+- Monitors show the session's title, current action, last actions and task
+  progress, or the question it is asking. The whiteboard lists real items.
+- Sessions stopped at a permission prompt now count as waiting for you, in the
+  sidebar and the status bar too, with a notification after 15 seconds.
+- Opening a session that runs in a terminal of this window shows that terminal
+  instead of offering to fork it.
+- The office drops what the sidebar already does: transcript, files and session
+  menus, the counters and the shortcut bar. Image tuning stays hidden until **G**.
+
+### Fixed
+
+- Clicks were lost when the panel redrew between press and release.
+- A session whose latest messages carried large images showed an empty context.
+- A limit that had already renewed kept showing the previous window's percentage.
+- Items on a wall hidden by the camera no longer take clicks.
+
+The extension is about 6 MB larger. The characters come from Microsoft's
+Rocketbox library (MIT), the fox from
+Khronos' sample models (CC BY 4.0), and both load from disk, with no network use. *Low* quality
+keeps the simple figures.
+
 ## [1.13.0]
 
 The Agent Office becomes something you manage from, not just look at.

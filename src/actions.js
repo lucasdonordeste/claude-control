@@ -347,6 +347,7 @@ function makeExecutable(file) {
 }
 
 module.exports = {
+  quoteFor,
   tmuxAttachCommand,
   TMUX_TARGET_RE,
   resumeCommand,

@@ -2,7 +2,7 @@
   "name": "claude-control",
   "displayName": "Claude Control",
   "description": "Control panel for Claude Code — a 3D Agent Office where every live session, subagent and background agent works at a desk; get told when one needs you, diagnose broken hooks and exposed secrets, see token & cache analytics, and edit models, permissions, MCP servers, skills and hooks without touching JSON. No telemetry.",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "publisher": "lucasdonordeste",
   "author": {
     "name": "Lucas do Nordeste"
@@ -309,6 +309,16 @@
           "default": [],
           "scope": "machine",
           "description": "%config.doctor.ignore%"
+        },
+        "claudeControl.language": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "en",
+            "pt-br"
+          ],
+          "default": "auto",
+          "description": "%config.language%"
         },
         "claudeControl.missionControl.quality": {
           "type": "string",

@@ -118,3 +118,37 @@ test('latestSessionInfo: a tool answered inside the same entry is not pending', 
   assert.equal(r.pendingAsk, null, 'not waiting — the question was answered');
   assert.equal(r.lastTool.running, false);
 });
+
+test('conversationFrom: what was said and what was answered, nothing else', () => {
+  const { conversationFrom } = require('../src/session');
+  const l = (o) => JSON.stringify(o);
+  const ask = { questions: [{ question: 'Colour?', options: [{ label: 'Red' }] }] };
+  const c = conversationFrom(
+    [
+      'half a li',
+      l({ type: 'user', message: { content: 'hello' } }),
+      l({ type: 'user', isMeta: true, message: { content: 'injected' } }),
+      l({ type: 'user', message: { content: '<system-reminder>x</system-reminder>' } }),
+      l({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'hm' }, { type: 'text', text: 'one' }] } }),
+      l({ type: 'assistant', message: { content: [{ type: 'text', text: 'two' }, { type: 'tool_use', id: 't', name: 'AskUserQuestion', input: ask }] } }),
+      l({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't' }] }, toolUseResult: { answers: { 'Colour?': 'Red' } } }),
+      l({ type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: 'subagent' }] } }),
+    ].join('\n')
+  );
+  assert.deepEqual(c.map((x) => x.who), ['you', 'claude', 'ask']);
+  assert.equal(c[1].text, 'one\n\ntwo');
+  assert.deepEqual(c[2].qa, [{ q: 'Colour?', a: 'Red' }]);
+});
+
+test('composeSession: a registry-only wait (permission prompt) counts as waiting', () => {
+  const { composeSession } = require('../src/session');
+  const s = composeSession({ sessionId: 'a', cwd: '/x', alive: true, status: 'waiting', waitingFor: 'permission prompt' }, null, null);
+  assert.equal(s.waiting, true);
+  assert.equal(s.waitingFor, 'permission prompt');
+});
+
+test('toolActivity: marks a memory file, and only one', () => {
+  const { toolActivity } = require('../src/session');
+  assert.equal(toolActivity('Read', { file_path: '/u/.claude/projects/-w-x/memory/a.md' }).memory, true);
+  assert.equal(toolActivity('Read', { file_path: '/w/src/memory.js' }).memory, undefined);
+});
