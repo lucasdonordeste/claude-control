@@ -4,6 +4,27 @@ All notable changes to **Claude Control** are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.0]
+
+The Agent Office becomes something you manage from, not just look at.
+
+### Added
+
+- **The whiteboard opens.** Click it (or press **B**) for a board of every live
+  session's real tasks — needs you / to do / doing / done. Clicking a card flies
+  to whoever owns it. The list is only fetched while the board is open.
+- **Arrange the desks.** *Arrange* (**O**), then drag a desk onto another to swap
+  them. The seating is remembered across windows and restarts.
+- **Normal maps and contact shadows.** Relief on plaster, planks, desks and cloth
+  is now a real normal map generated from procedural height maps, with roughness
+  maps on the walls and desks; furniture and people get a soft contact shadow.
+
+### Changed
+
+- Helpers' name chips show only up close or on the desk you point at, so they no
+  longer cover the names of the sessions.
+- On narrower tabs the toolbar collapses to icons.
+
 ## [1.12.1]
 
 ### Added

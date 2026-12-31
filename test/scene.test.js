@@ -72,3 +72,19 @@ test('Mission Control can only reach the session and job actions', () => {
     assert.ok(!scene.ACTIONS.has(a), a + ' must not be reachable from the 3D view');
   }
 });
+
+test('board: every task by column, capped with the rest counted', () => {
+  const items = [{ subject: 'x', status: 'completed' }, { subject: 'y', status: 'in_progress' }, { subject: 'z', status: 'odd' }];
+  for (let i = 0; i < 70; i++) items.push({ subject: 't' + i, status: 'pending' });
+  const b = scene.board({ groups: [{ sessions: [{ sessionId: 's1', project: 'p', tasks: { items } }, { sessionId: 's2' }, null] }] });
+  assert.deepEqual(b.done, [{ sid: 's1', project: 'p', subject: 'x' }]);
+  assert.equal(b.doing.length, 1);
+  assert.equal(b.todo.length, 60);
+  assert.equal(b.more.todo, 11);
+  assert.deepEqual(scene.board(null).todo, []);
+});
+
+test('seats: malformed keys are dropped, other windows keep theirs', () => {
+  assert.deepEqual(scene.mergeSeats(['session:b', 'session:a', 'bad', 7, 'job:../x'], ['session:a', 'job:j1']), ['session:b', 'session:a', 'job:j1']);
+  assert.deepEqual(scene.mergeSeats('nope', undefined), []);
+});

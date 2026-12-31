@@ -139,10 +139,36 @@ function build(live, usage, burn, now) {
   };
 }
 
+// The whiteboard, opened: every task of every live session, by column. Sent only
+// when the board is on screen — the per-tick scene stays free of task lists.
+const BOARD_MAX = 60;
+function board(live) {
+  const out = { todo: [], doing: [], done: [], more: { todo: 0, doing: 0, done: 0 } };
+  for (const g of live && Array.isArray(live.groups) ? live.groups : []) {
+    for (const s of Array.isArray(g.sessions) ? g.sessions : []) {
+      const items = s && s.sessionId && s.tasks && Array.isArray(s.tasks.items) ? s.tasks.items : [];
+      for (const i of items) {
+        const col = i.status === 'completed' ? 'done' : i.status === 'in_progress' ? 'doing' : 'todo';
+        if (out[col].length >= BOARD_MAX) out.more[col]++;
+        else out[col].push({ sid: str(s.sessionId, 80), project: str(s.project, 60), subject: str(i.subject, 160) });
+      }
+    }
+  }
+  return out;
+}
+
+// Desk arrangement: only well-formed station keys, no duplicates. Keys absent
+// from this window (another project's sessions) keep their old relative place.
+const SEAT_RE = /^(session|job):[A-Za-z0-9_-]{1,80}$/;
+function mergeSeats(next, prev) {
+  const clean = (l) => (Array.isArray(l) ? l : []).filter((k) => typeof k === 'string' && SEAT_RE.test(k));
+  return [...new Set([...clean(next), ...clean(prev)])].slice(0, 200);
+}
+
 // The webview may only ask Mission Control's host for these, and each one is
 // forwarded to the sidebar's handler, which already validates its arguments.
 const ACTIONS = new Set([
   'resumeSession', 'sessionFiles', 'sessionMenu', 'openTranscript', 'killSession', 'jobAction', 'jobMenu',
 ]);
 
-module.exports = { build, sessionNode, agentNode, jobNode, pctOf, ACTIONS };
+module.exports = { build, board, mergeSeats, sessionNode, agentNode, jobNode, pctOf, ACTIONS };

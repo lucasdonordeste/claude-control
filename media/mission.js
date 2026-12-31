@@ -75,9 +75,14 @@
     calm: false,
     quality: 'high',
     officeName: '',
+    seats: [], // hand-made desk order, station keys
+    arrange: false,
+    boardOpen: false,
+    board: null,
     feed: [],
     webgl: true,
   };
+  const BOARD = '@board'; // what picking the whiteboard returns
   const save = () => vscode.setState({ focus: st.focus, day: st.day, autoRotate: st.autoRotate });
   const osReduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
@@ -275,19 +280,93 @@
     };
   }
 
-  function noiseTex(seed, amp, size, repeat) {
+  // Height canvas -> tangent-space normal map (Sobel, wrapping at the edges so
+  // it tiles). This is what gives plaster, cloth and planks real micro-relief.
+  function normalFrom(src, strength, repeat) {
+    const w = src.image.width;
+    const h = src.image.height;
+    const px = src.image.getContext('2d').getImageData(0, 0, w, h).data;
+    const at = (x, y) => px[(((y + h) % h) * w + ((x + w) % w)) * 4] / 255;
+    return canvasTex(
+      w,
+      h,
+      (ctx) => {
+        const img = ctx.createImageData(w, h);
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const dx = (at(x - 1, y) - at(x + 1, y)) * strength;
+            const dy = (at(x, y + 1) - at(x, y - 1)) * strength;
+            const l = 1 / Math.sqrt(dx * dx + dy * dy + 1);
+            const o = (y * w + x) * 4;
+            img.data[o] = (dx * l * 0.5 + 0.5) * 255;
+            img.data[o + 1] = (dy * l * 0.5 + 0.5) * 255;
+            img.data[o + 2] = (l * 0.5 + 0.5) * 255;
+            img.data[o + 3] = 255;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+      },
+      { color: false, repeat }
+    );
+  }
+
+  // Procedural height maps. 'plaster': octaves of smoothed noise, like a rolled
+  // wall. 'weave': over-under threads with a little irregularity, like cloth.
+  function heightTex(kind, seed, size, repeat) {
+    const r = rng(seed);
     return canvasTex(
       size,
       size,
       (ctx, w, h) => {
-        const r = rng(seed);
-        const img = ctx.createImageData(w, h);
-        for (let i = 0; i < w * h; i++) {
-          const n = Math.max(0, Math.min(255, 128 + (r() - 0.5) * amp));
-          img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = n;
-          img.data[i * 4 + 3] = 255;
+        if (kind === 'weave') {
+          const img = ctx.createImageData(w, h);
+          const cell = 8;
+          for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+              const over = (Math.floor(x / cell) + Math.floor(y / cell)) % 2;
+              const u = Math.sin((((over ? x : y) % cell) / cell) * Math.PI);
+              const v = Math.max(0, Math.min(255, 70 + u * 140 + (r() - 0.5) * 40));
+              const o = (y * w + x) * 4;
+              img.data[o] = img.data[o + 1] = img.data[o + 2] = v;
+              img.data[o + 3] = 255;
+            }
+          }
+          ctx.putImageData(img, 0, 0);
+          return;
         }
-        ctx.putImageData(img, 0, 0);
+        ctx.fillStyle = '#808080';
+        ctx.fillRect(0, 0, w, h);
+        ctx.imageSmoothingEnabled = true;
+        for (const n of [16, 48, 128]) {
+          const c = document.createElement('canvas');
+          c.width = c.height = n;
+          const g = c.getContext('2d');
+          for (let y = 0; y < n; y++) {
+            for (let x = 0; x < n; x++) {
+              const v = (r() * 255) | 0;
+              g.fillStyle = `rgb(${v},${v},${v})`;
+              g.fillRect(x, y, 1, 1);
+            }
+          }
+          ctx.globalAlpha = 0.35;
+          ctx.drawImage(c, 0, 0, w, h);
+        }
+        ctx.globalAlpha = 1;
+      },
+      { repeat, color: false }
+    );
+  }
+
+  // The same height, squeezed into [min, 1]: matte walls with slight variation.
+  function roughFrom(src, min, repeat) {
+    return canvasTex(
+      src.image.width,
+      src.image.height,
+      (ctx, w, h) => {
+        ctx.drawImage(src.image, 0, 0);
+        ctx.globalAlpha = min;
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, w, h);
       },
       { repeat, color: false }
     );
@@ -309,28 +388,32 @@
   function buildLibrary() {
     const floorWood = woodTextures(7, [168, 112, 70]);
     const deskWood = woodTextures(19, [196, 150, 104]);
-    const plaster = noiseTex(3, 26, 256, [6, 3]);
-    const fabric = noiseTex(11, 60, 128, [3, 3]);
+    floorWood.normal = normalFrom(floorWood.bump, 1.6, [1, 1]);
+    deskWood.normal = normalFrom(deskWood.bump, 1.0, [1, 1]);
+    const plaster = heightTex('plaster', 3, 256, [4, 2]);
+    plaster.normal = normalFrom(plaster, 1.1, [4, 2]);
+    const fabric = normalFrom(heightTex('weave', 11, 128, [5, 5]), 1.4, [5, 5]);
     LIB = {
       floorWood,
       deskWood,
       plaster,
+      plasterRough: roughFrom(plaster, 0.78, [4, 2]),
       fabric,
       dot: softDot(),
       mat: {
         desk: new THREE.MeshPhysicalMaterial({
           map: deskWood.map,
-          bumpMap: deskWood.bump,
-          bumpScale: 0.6,
-          roughness: 0.42,
+          normalMap: deskWood.normal,
+          roughnessMap: deskWood.bump,
+          roughness: 0.75,
           clearcoat: 0.35,
           clearcoatRoughness: 0.35,
         }),
         metal: std(0x8d939c, 0.32, 0.85),
         darkMetal: std(0x24272d, 0.4, 0.7),
         plasticDark: std(0x1c1f24, 0.55, 0.05),
-        chairFabric: new THREE.MeshStandardMaterial({ color: 0x2c3442, roughness: 0.9, bumpMap: fabric, bumpScale: 0.4 }),
-        sofa: new THREE.MeshStandardMaterial({ color: 0x2f5a5a, roughness: 0.92, bumpMap: fabric, bumpScale: 0.6 }),
+        chairFabric: new THREE.MeshStandardMaterial({ color: 0x2c3442, roughness: 0.9, normalMap: fabric }),
+        sofa: new THREE.MeshStandardMaterial({ color: 0x2f5a5a, roughness: 0.92, normalMap: fabric }),
         pot: std(0xd9d2c5, 0.6, 0.0),
         soil: std(0x3a2a1c, 1, 0),
         leaf: std(0xffffff, 0.6, 0.0, { flatShading: true }),
@@ -378,6 +461,21 @@
     room.group = null;
   }
 
+  // Contact shadow: a soft dark decal where something meets the floor. The sun's
+  // shadow map cannot resolve that last centimetre, and without it furniture
+  // floats — most of all at night, when the key light is weak. Unlit on purpose:
+  // it is absence of light, not a surface.
+  function contact(w, d, x, z, opacity) {
+    const m = new THREE.Mesh(
+      cached(geoCache, 'contact', () => new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)),
+      cached(matCache, 'contact:' + opacity, () => new THREE.MeshBasicMaterial({ map: LIB.dot, color: 0x000000, transparent: true, opacity, depthWrite: false }))
+    );
+    m.scale.set(w, 1, d);
+    m.position.set(x, 0.009, z);
+    m.renderOrder = 1;
+    return m;
+  }
+
   function mesh(geo, mat, opts) {
     const m = new THREE.Mesh(geo, mat);
     m.castShadow = !opts || opts.cast !== false;
@@ -396,11 +494,11 @@
     const fw = LIB.floorWood;
     fw.map.repeat.set(W / 4, D / 4);
     fw.bump.repeat.set(W / 4, D / 4);
+    fw.normal.repeat.set(W / 4, D / 4);
     const floorMat = own(
       new THREE.MeshPhysicalMaterial({
         map: fw.map,
-        bumpMap: fw.bump,
-        bumpScale: 0.9,
+        normalMap: fw.normal,
         roughnessMap: fw.bump,
         roughness: 0.75,
         clearcoat: 0.25,
@@ -420,7 +518,7 @@
     // Back wall with real window openings — the sun comes through them and
     // lays bright panes on the floor.
     const wallMat = () =>
-      own(new THREE.MeshStandardMaterial({ color: 0xe8dccb, roughness: 0.92, bumpMap: LIB.plaster, bumpScale: 0.35 }));
+      own(new THREE.MeshStandardMaterial({ color: 0xe8dccb, roughness: 1, normalMap: LIB.plaster.normal, roughnessMap: LIB.plasterRough }));
     const back = new THREE.Group();
     back.userData.axis = 'z';
     back.userData.plane = -D / 2;
@@ -518,7 +616,8 @@
     wb.position.set(-W / 2 + 0.04, 1.75, -D / 2 + 2.2);
     wb.rotation.y = Math.PI / 2;
     left.add(wb);
-    room.whiteboard = { tex: wbTex, sig: '' };
+    wbFace.userData.pick = BOARD;
+    room.whiteboard = { tex: wbTex, sig: '', face: wbFace };
     left.add(bookshelf(-W / 2 + 0.25, -D / 2 + 4.4));
     g.add(left);
     room.walls.push(left);
@@ -551,6 +650,10 @@
 
     // Lounge and plants.
     g.add(lounge(-W / 2 + 2.1, D / 2 - 2.6));
+    for (const [cx, cz, cs] of [[-W / 2 + 0.55, D / 2 - 0.55, 1], [W / 2 - 0.55, -D / 2 + 0.6, 0.9], [-W / 2 + 0.55, -D / 2 + 0.6, 0.75]]) {
+      g.add(contact(cs, cs, cx, cz, 0.6));
+    }
+    g.add(contact(0.9, 1.9, -W / 2 + 0.3, -D / 2 + 4.4, 0.6));
     g.add(plant(-W / 2 + 0.55, D / 2 - 0.55, 1.3, 31, own));
     g.add(plant(W / 2 - 0.55, -D / 2 + 0.6, 1.1, 47, own));
     g.add(plant(-W / 2 + 0.55, -D / 2 + 0.6, 0.9, 53, own));
@@ -747,7 +850,7 @@
         }
       })
     );
-    const rug = mesh(own(new THREE.PlaneGeometry(3.2, 2.4)), own(new THREE.MeshStandardMaterial({ map: rugTex, roughness: 1, bumpMap: LIB.fabric, bumpScale: 0.8 })), { cast: false });
+    const rug = mesh(own(new THREE.PlaneGeometry(3.2, 2.4)), own(new THREE.MeshStandardMaterial({ map: rugTex, roughness: 1, normalMap: LIB.fabric })), { cast: false });
     rug.rotation.x = -Math.PI / 2;
     rug.position.y = 0.006;
     g.add(rug);
@@ -770,6 +873,7 @@
     pillow.rotation.z = 0.2;
     sofa.add(seat, backr, armL, armR, c1, c2, pillow);
     sofa.position.set(0, 0, 0.9);
+    g.add(contact(3.1, 1.6, 0, 0.9, 0.6), contact(1.6, 1.0, 0, -0.35, 0.35), contact(0.7, 0.7, 1.4, 1.0, 0.5));
     g.add(sofa);
     const table = new THREE.Group();
     const ttop = mesh(rbox(1.1, 0.05, 0.6, 0.02), LIB.mat.desk);
@@ -1038,8 +1142,8 @@
   function buildPerson(look, scale) {
     const skin = std(look.skin, 0.55, 0.0);
     const hair = std(look.hair, 0.75, 0.05);
-    const shirt = std(look.shirt, 0.85, 0.0, { bumpMap: LIB.fabric, bumpScale: 0.25 });
-    const pants = std(look.pants, 0.9, 0.0, { bumpMap: LIB.fabric, bumpScale: 0.3 });
+    const shirt = std(look.shirt, 0.85, 0.0, { normalMap: LIB.fabric });
+    const pants = std(look.pants, 0.9, 0.0, { normalMap: LIB.fabric });
     const shoe = std(0x1c1c1f, 0.5, 0.1);
 
     const root = new THREE.Group();
@@ -1244,7 +1348,7 @@
     group.add(desk.group);
     const chair = buildChair();
     chair.position.set(0, 0, 0.72);
-    group.add(chair);
+    group.add(chair, contact(2.3, 1.4, 0, 0, 0.5), contact(1.1, 1.1, 0, 0.72, 0.55));
     const look = L.lookFor(s0.key);
     const person = buildPerson(look, 1);
     const seat = new THREE.Group();
@@ -1324,7 +1428,7 @@
       let h = s.helpers.get(agent.id);
       if (!h) {
         const g = new THREE.Group();
-        g.add(buildStool());
+        g.add(buildStool(), contact(0.75, 0.75, 0, 0, 0.5));
         const look = L.lookFor('agent:' + agent.id);
         // A cap in the colour of the agent type: the team badge.
         look.style = 3;
@@ -1614,7 +1718,7 @@
   function applyScene(next) {
     const prev = st.scene;
     st.scene = next;
-    const lay = L.officeLayout(next);
+    const lay = L.officeLayout(next, st.seats);
     st.layout = lay;
     // Helpers draw from the same pool, so nobody shares a name with a desk.
     const helperKeys = [];
@@ -1631,7 +1735,7 @@
     for (const s0 of lay.stations) {
       seen.add(s0.key);
       const s = stations.get(s0.key) || createStation(s0);
-      s.target.set(s0.x, 0, s0.z);
+      if (!drag || drag.key !== s0.key) s.target.set(s0.x, 0, s0.z);
       s.rotY = s0.rotY;
       if (!s.placed) {
         s.group.position.copy(s.target);
@@ -1833,24 +1937,92 @@
   const ray = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
   let downAt = null;
+
+  // Arranging desks: in arrange mode a desk follows the pointer over the floor,
+  // and dropping it on another one swaps the two. The order goes to the host,
+  // which remembers it across windows and restarts.
+  let drag = null;
+  const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const floorHit = new THREE.Vector3();
+  function moveDrag(x, y) {
+    const s = stations.get(drag.key);
+    if (!s) return endDrag(false);
+    ndc.set((x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    if (!ray.ray.intersectPlane(floorPlane, floorHit)) return;
+    const lim = (v, half) => THREE.MathUtils.clamp(v, -half + 0.9, half - 0.9);
+    s.target.set(lim(floorHit.x, room.W / 2), 0, lim(floorHit.z, room.D / 2));
+    let best = 1.6;
+    drag.over = null;
+    for (const o of st.layout.stations) {
+      const dist = Math.hypot(o.x - s.target.x, o.z - s.target.z);
+      if (o.key !== drag.key && dist < best) {
+        best = dist;
+        drag.over = o.key;
+      }
+    }
+  }
+  function endDrag(commit) {
+    if (!drag) return;
+    const { key, over } = drag;
+    drag = null;
+    controls.enabled = true;
+    if (commit && over) {
+      st.seats = L.swapOrder(st.layout.stations.map((s) => s.key), key, over);
+      vscode.postMessage({ type: 'arrange', seats: st.seats });
+    }
+    if (st.scene) applyScene(st.scene); // everyone walks to their place
+  }
+  function toggleArrange() {
+    st.arrange = !st.arrange;
+    if (!st.arrange) endDrag(false);
+    if (st.arrange) flash(tr('office.arrangeHint'));
+    renderHud();
+  }
+  function openBoard(open) {
+    st.boardOpen = open;
+    if (open) vscode.postMessage({ type: 'board' });
+    renderHud();
+  }
   function pickAt(x, y) {
     if (!camera) return null;
     ndc.set((x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1);
     ray.setFromCamera(ndc, camera);
     const targets = [];
     for (const s of stations.values()) targets.push(s.hit);
+    if (room.whiteboard) targets.push(room.whiteboard.face);
     const hit = ray.intersectObjects(targets, false)[0];
     return hit ? hit.object.userData.pick : null;
   }
   canvas.addEventListener('pointerdown', (ev) => {
     downAt = { x: ev.clientX, y: ev.clientY };
+    if (!st.arrange || ev.button !== 0) return;
+    const k = pickAt(ev.clientX, ev.clientY);
+    if (!stations.has(k)) return;
+    // This listener runs before OrbitControls' own, so the camera stays put.
+    controls.enabled = false;
+    drag = { key: k, over: null };
+    try {
+      canvas.setPointerCapture(ev.pointerId);
+    } catch (e) {
+      /* the pointer is already gone */
+    }
+  });
+  canvas.addEventListener('pointercancel', () => {
+    downAt = null;
+    endDrag(false);
   });
   canvas.addEventListener('pointerup', (ev) => {
     if (!downAt) return;
     const moved = Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y);
     downAt = null;
+    if (drag) {
+      endDrag(moved > 5);
+      if (moved > 5) return;
+    }
     if (moved > 5) return;
     const k = pickAt(ev.clientX, ev.clientY);
+    if (k === BOARD) return openBoard(true);
     const s = k && stations.get(k);
     if (s) burstAt(s.group.position.clone().setY(1.8), 0xff8a5c, 8);
     focus(k || null, k ? undefined : { noFly: !st.focus });
@@ -1861,6 +2033,7 @@
   });
   let hoverPending = null;
   canvas.addEventListener('pointermove', (ev) => {
+    if (drag) return moveDrag(ev.clientX, ev.clientY);
     hoverPending = { x: ev.clientX, y: ev.clientY };
   });
   canvas.addEventListener('pointerleave', () => {
@@ -1914,6 +2087,7 @@
     const key = b.getAttribute('data-key') || st.focus;
     switch (what) {
       case 'focus':
+        st.boardOpen = false;
         return focus(key);
       case 'overview':
       case 'close':
@@ -1924,6 +2098,10 @@
         return toggleRotate();
       case 'daynight':
         return toggleDay();
+      case 'board':
+        return openBoard(!st.boardOpen);
+      case 'arrange':
+        return toggleArrange();
       case 'sidebar':
         return vscode.postMessage({ type: 'openSidebar' });
     }
@@ -1952,7 +2130,13 @@
     } else if (k === 'Enter' && st.focus && !onButton) {
       primary(st.focus);
     } else if (k === 'Escape') {
-      focus(null);
+      if (st.boardOpen) openBoard(false);
+      else if (st.arrange) toggleArrange();
+      else focus(null);
+    } else if (k === 'b' || k === 'B') {
+      openBoard(!st.boardOpen);
+    } else if (k === 'o' || k === 'O') {
+      toggleArrange();
     } else if (k === 'w' || k === 'W') {
       nextWaiting();
     } else if (k === 'n' || k === 'N') {
@@ -2079,6 +2263,34 @@
     return h;
   }
 
+  function boardHtml() {
+    const b = st.board || { todo: [], doing: [], done: [], more: {} };
+    const need = [];
+    for (const s0 of (st.layout && st.layout.stations) || []) {
+      if (L.poseFor(s0.kind, s0.data) !== 'waiting') continue;
+      const d = s0.data;
+      need.push({ key: s0.key, project: d.project, subject: d.question || d.needs || d.title || d.name });
+    }
+    const col = (cls, title, cards, more) => {
+      let h = `<section class="c-${cls}"><h3><span>${esc(title)}</span><b>${cards.length + (more || 0)}</b></h3><div class="cards">`;
+      for (const c of cards) {
+        const key = c.key || 'session:' + c.sid;
+        h += `<button ${attrs({ do: 'focus', key })}><span>${esc(c.subject)}</span><em>${esc(nameOf(key))} · ${esc(c.project)}</em></button>`;
+      }
+      if (more) h += `<p>${esc(tr('office.boardMore', more))}</p>`;
+      return h + `</div></section>`;
+    };
+    return (
+      `<div class="board" role="dialog" aria-label="${esc(tr('office.board'))}"><header><b>${esc(tr('office.board'))}</b>` +
+      `<button class="x" data-do="board" title="Esc" aria-label="${esc(tr('mc.close'))}">✕</button></header><div class="cols">` +
+      col('need', tr('mc.needYou'), need) +
+      col('todo', tr('office.todo'), b.todo, b.more.todo) +
+      col('doing', tr('office.doing'), b.doing, b.more.doing) +
+      col('done', tr('office.done'), b.done, b.more.done) +
+      `</div></div>`
+    );
+  }
+
   let lastHud = '';
   function renderHud() {
     const sc = st.scene;
@@ -2099,10 +2311,14 @@
     h += `</div>`;
 
     h += `<div class="tools">`;
-    h += `<button data-do="overview" class="${st.focus ? '' : 'on'}" title="Esc / F"><i>⌂</i>${esc(tr('mc.overview'))}</button>`;
-    h += `<button data-do="daynight" class="hot" title="N"><i>${st.day ? '☀' : '☾'}</i>${esc(tr(st.day ? 'office.day' : 'office.night'))}</button>`;
-    h += `<button data-do="rotate" class="${st.autoRotate && !st.calm ? 'on' : ''}" title="Space"><i>↻</i>${esc(tr('mc.rotate'))}</button>`;
-    if (need) h += `<button data-do="waiting" class="warn" title="W"><i>!</i>${esc(tr('mc.nextWaiting'))} <b>${need}</b></button>`;
+    const tool = (act, key, icon, label, cls, extra) =>
+      `<button data-do="${act}" class="${cls || ''}" title="${esc(label)} (${key})" aria-label="${esc(label)}"><i>${icon}</i><span>${esc(label)}</span>${extra || ''}</button>`;
+    h += tool('overview', 'Esc', '⌂', tr('mc.overview'), st.focus ? '' : 'on');
+    h += tool('board', 'B', '▦', tr('office.boardBtn'), st.boardOpen ? 'on' : '');
+    h += tool('arrange', 'O', '✥', tr('office.arrange'), st.arrange ? 'on' : '');
+    h += tool('daynight', 'N', st.day ? '☀' : '☾', tr(st.day ? 'office.day' : 'office.night'), 'hot');
+    h += tool('rotate', 'Space', '↻', tr('mc.rotate'), st.autoRotate && !st.calm ? 'on' : '');
+    if (need) h += tool('waiting', 'W', '!', tr('mc.nextWaiting'), 'warn', ` <b>${need}</b>`);
     h += `<button data-do="sidebar" class="ghost">${esc(tr('mc.sidebar'))}</button>`;
     h += `</div>`;
 
@@ -2141,6 +2357,7 @@
     if (!st.webgl) h += `<div class="emptyst"><b>${esc(tr('mc.noWebgl'))}</b><span>${esc(tr('mc.noWebglHint'))}</span></div>`;
     if (!sc) h += `<div class="emptyst"><b>${esc(tr('boot.loading'))}</b></div>`;
     h += `<div class="keys"><kbd>←</kbd><kbd>→</kbd> ${esc(tr('mc.k.select'))} · <kbd>↵</kbd> ${esc(tr('mc.k.resume'))} · <kbd>W</kbd> ${esc(tr('mc.k.waiting'))} · <kbd>N</kbd> ${esc(tr('office.k.daynight'))} · <kbd>G</kbd> ${esc(tr('office.k.tune'))} · <kbd>Esc</kbd> ${esc(tr('mc.k.overview'))}</div>`;
+    if (st.boardOpen) h += boardHtml();
     if (flashMsg) h += `<div class="flash">${esc(flashMsg)}</div>`;
 
     // Only touch the DOM when the HUD changed: a rewrite every tick would eat a
@@ -2150,7 +2367,9 @@
     const activeDo = active && active.getAttribute && active.getAttribute('data-do');
     const activeKey = active && active.getAttribute && active.getAttribute('data-key');
     lastHud = h;
+    const scrolls = [...hud.querySelectorAll('.board .cards')].map((el) => el.scrollTop);
     hud.innerHTML = h;
+    if (scrolls.length) hud.querySelectorAll('.board .cards').forEach((el, i) => (el.scrollTop = scrolls[i] || 0));
     if (activeDo) {
       const sel = `[data-do="${CSS.escape(activeDo)}"]` + (activeKey ? `[data-key="${CSS.escape(activeKey)}"]` : '');
       const back = hud.querySelector(sel);
@@ -2184,6 +2403,7 @@
 
   const ICON = { waiting: '✋', typing: '⌨', watching: '▤', idle: '☕' };
   function updateLabels() {
+    const near = camera.position.distanceTo(controls.target) < 14;
     for (const s of stations.values()) {
       const d = s.data;
       const color = s.kind === 'job' ? L.jobColor(d) : L.statusColor(d.status);
@@ -2201,6 +2421,11 @@
       tmpV.y += s.pose === 'waiting' ? 0.78 : 0.58;
       placeLabel(s.label, tmpV, s.key, html);
       for (const h of s.helpers.values()) {
+        // From across the room the helpers' chips would cover the names that matter.
+        if (!near && !show) {
+          h.label.style.display = 'none';
+          continue;
+        }
         h.person.head.getWorldPosition(tmpV);
         tmpV.y += 0.48;
         placeLabel(h.label, tmpV, s.key, `<b style="--c:#7fe3ff">${esc(nameOf('agent:' + h.agent.id))}<small>${esc(h.agent.type)}</small></b>`);
@@ -2272,6 +2497,7 @@
       s.group.scale.setScalar(Math.max(0.001, ease));
       s.group.position.x = damp(s.group.position.x, s.target.x, 5, dt);
       s.group.position.z = damp(s.group.position.z, s.target.z, 5, dt);
+      s.group.position.y = damp(s.group.position.y, drag && drag.key === s.key ? 0.35 : 0, 10, dt);
       s.group.rotation.y = damp(s.group.rotation.y, s.rotY, 5, dt);
 
       animatePerson(s.person, s.pose, t, dt, s.seed);
@@ -2289,7 +2515,7 @@
       const focused = st.focus === s.key;
       const hovered = st.hover === s.key;
       const rm = s.ring.material;
-      rm.opacity = damp(rm.opacity, focused ? 1 : hovered ? 0.5 : waiting ? 0.6 : 0, 8, dt);
+      rm.opacity = damp(rm.opacity, focused || (drag && drag.over === s.key) ? 1 : hovered ? 0.5 : waiting ? 0.6 : 0, 8, dt);
       rm.emissiveIntensity = 1.5 + (focused && !st.calm ? Math.sin(t * 4) * 0.6 : 0);
       rm.color.setHex(waiting && !focused ? 0xffc24b : 0xff8a5c);
       rm.emissive.copy(rm.color);
@@ -2345,6 +2571,7 @@
     if (m.type === 'init') {
       T = m.i18n || {};
       st.calm = !!m.reducedMotion || osReduced;
+      st.seats = Array.isArray(m.seats) ? m.seats : [];
       st.officeName = typeof m.officeName === 'string' ? m.officeName.slice(0, 40) : '';
       const q = m.quality === 'low' ? 'low' : 'high';
       if (q !== st.quality && renderer) {
@@ -2360,8 +2587,12 @@
       drawWhiteboard();
       buildTuning(); // after the strings arrive: its labels are translated
       renderHud();
+    } else if (m.type === 'board' && m.board) {
+      st.board = m.board;
+      if (st.boardOpen) renderHud();
     } else if (m.type === 'scene' && m.scene) {
       applyScene(m.scene);
+      if (st.boardOpen) vscode.postMessage({ type: 'board' });
     }
   });
 

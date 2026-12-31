@@ -57,7 +57,9 @@ Run **Claude Control: Open the Agent Office** (or the 🚀 in the panel's title 
 - **Every session is a person at a desk**, with a name chip and a pose that says what it is doing: **typing** while it works, **watching the terminal** while a command runs, **leaning back** when idle — and **standing up, hand raised**, with a "!" bubble and an amber ring, when it is **waiting for you**.
 - **Monitors show the real thing**: scrolling code with the current activity in the title bar, a green terminal while a command runs, a big "?" when it needs you, a screensaver when idle.
 - **Subagents pull up a stool** beside their session, laptop on their knees; **background agents** (`claude --bg`) get desks of their own.
-- **A task whiteboard** on the wall (to do / doing / done, from the sessions' real task lists), a **wall clock** that tells the actual time, and a neon sign with your office's name (`claudeControl.missionControl.officeName`).
+- **A task whiteboard** on the wall that opens (**B**) into a board of every session's real tasks — needs you / to do / doing / done; click a card to fly to its owner.
+- **Arrange the desks** (**O**): drag one onto another to swap them; the seating is remembered.
+- **Details that are true**: a **wall clock** that tells the actual time, and a neon sign with your office's name (`claudeControl.missionControl.officeName`).
 - **Day and night**: sunlight through the windows with soft shadows and dust in the beams, or a night skyline with warm pendant lamps — toggle with **N**.
 - **A HUD** with counts, the 5-hour and weekly gauges, an event feed, and a **roster** of everyone in the office — click a name (or press ←/→) to fly to them and open their detail with Resume/Attach, Files, Transcript and Stop. **W** jumps to whoever needs you.
 - **Live image tuning** (**G**): exposure, sun/moon, environment light, fog and bloom, adjustable in real time.

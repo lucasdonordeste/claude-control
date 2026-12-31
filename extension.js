@@ -233,6 +233,8 @@ function scopedRoots() {
 // --- store rating ---
 // A one-time-ish nudge, earned by real use (see src/rating.js for the rules).
 const RATING_KEY = 'rating.state';
+// Who sits where in the Agent Office, when someone rearranged the desks.
+const SEATS_KEY = 'office.seats';
 function openReviews(context) {
   return vscode.env.openExternal(vscode.Uri.parse(rating.reviewUrl(context.extension && context.extension.id)));
 }
@@ -1921,11 +1923,20 @@ const MissionControl = {
         reducedMotion: cfg('missionControl.reducedMotion', false),
         quality: cfg('missionControl.quality', 'high'),
         officeName: String(cfg('missionControl.officeName', '') || '').slice(0, 40),
+        seats: claude.scene.mergeSeats(extState && extState.get(SEATS_KEY), []),
       });
       this.push();
       return;
     }
     if (m.type === 'refresh') return refreshLive();
+    if (m.type === 'board') {
+      if (this.panel) this.panel.webview.postMessage({ type: 'board', board: claude.scene.board(lastLive) });
+      return;
+    }
+    if (m.type === 'arrange') {
+      if (extState) await extState.update(SEATS_KEY, claude.scene.mergeSeats(m.seats, extState.get(SEATS_KEY)));
+      return;
+    }
     if (m.type === 'openSidebar') return vscode.commands.executeCommand('claudeControl.showLive');
     if (m.type !== 'act' || !claude.scene.ACTIONS.has(String(m.act || ''))) return;
     if (!this.provider) return;

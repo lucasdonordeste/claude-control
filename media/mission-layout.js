@@ -51,7 +51,9 @@
 
   // Workspace sessions first, then by project, then by id — stable across polls,
   // and a project's people sit together.
-  function stationOrder(scene) {
+  // `order` is the arrangement made by hand (a list of station keys): anyone in
+  // it keeps that place, newcomers follow in the default order.
+  function stationOrder(scene, order) {
     const sessions = ((scene && scene.sessions) || []).slice().sort(
       (a, b) =>
         (b.isWorkspace ? 1 : 0) - (a.isWorkspace ? 1 : 0) ||
@@ -59,13 +61,28 @@
         String(a.id).localeCompare(String(b.id))
     );
     const jobs = ((scene && scene.jobs) || []).slice().sort((a, b) => String(a.short).localeCompare(String(b.short)));
-    return sessions
+    const all = sessions
       .map((s) => ({ key: stationKey('session', s.id), kind: 'session', data: s }))
       .concat(jobs.map((j) => ({ key: stationKey('job', j.short), kind: 'job', data: j })));
+    if (!Array.isArray(order) || !order.length) return all;
+    const at = new Map(order.map((k, i) => [k, i]));
+    const rank = (o) => (at.has(o.key) ? at.get(o.key) : Infinity);
+    // Infinity - Infinity is NaN, so compare instead of subtracting.
+    return all.sort((a, b) => (rank(a) === rank(b) ? 0 : rank(a) < rank(b) ? -1 : 1));
   }
 
-  function officeLayout(scene) {
-    const order = stationOrder(scene);
+  function swapOrder(keys, a, b) {
+    const out = keys.slice();
+    const i = out.indexOf(a);
+    const j = out.indexOf(b);
+    if (i < 0 || j < 0) return out;
+    out[i] = b;
+    out[j] = a;
+    return out;
+  }
+
+  function officeLayout(scene, arranged) {
+    const order = stationOrder(scene, arranged);
     const n = order.length;
     const cols = Math.max(2, Math.min(5, Math.ceil(Math.sqrt(Math.max(1, n) * 1.3))));
     const rows = Math.max(1, Math.ceil(n / cols));
@@ -245,7 +262,7 @@
 
   const api = {
     hash, statusColor, ctxColor, jobColor, visibleAgents, diffEvents, focusOrder, STATUS_COLOR,
-    officeLayout, stationOrder, helperSeats, assignNames, lookFor, poseFor, NAMES, HELPER_SEATS,
+    officeLayout, stationOrder, swapOrder, helperSeats, assignNames, lookFor, poseFor, NAMES, HELPER_SEATS,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CCMission = api;

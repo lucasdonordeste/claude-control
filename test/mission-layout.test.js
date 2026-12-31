@@ -133,3 +133,15 @@ test('colours: unknown status falls back, context thresholds match the sidebar',
   assert.equal(L.ctxColor(60), 0xffb547);
   assert.equal(L.ctxColor(90), 0xff5d5d);
 });
+
+test('a hand-made arrangement wins, newcomers follow in the default order', () => {
+  const sc = { sessions: [s('a', 'p'), s('b', 'p'), s('c', 'p'), s('d', 'p')], jobs: [{ short: 'j1' }] };
+  const keys = (order) => L.officeLayout(sc, order).stations.map((t) => t.key);
+  assert.deepEqual(keys(['job:j1', 'session:gone', 'session:c']), ['job:j1', 'session:c', 'session:a', 'session:b', 'session:d']);
+  assert.deepEqual(keys(null), keys([]));
+});
+
+test('swapping two desks moves nobody else', () => {
+  assert.deepEqual(L.swapOrder(['a', 'b', 'c', 'd'], 'a', 'd'), ['d', 'b', 'c', 'a']);
+  assert.deepEqual(L.swapOrder(['a', 'b'], 'a', 'gone'), ['a', 'b']);
+});
