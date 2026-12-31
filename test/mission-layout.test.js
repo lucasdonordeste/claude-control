@@ -189,3 +189,31 @@ test('events: tasks and memories send people on errands, once each', () => {
   assert.deepEqual(L2.diffEvents(b, c).map((e) => [e.kind, e.text]), [['memory', 'm.md']]);
   assert.deepEqual(L2.diffEvents(c, c), []);
 });
+
+test('campus: offices stand side by side, apart, and Claude keeps its place', () => {
+  const scene = { sessions: [{ id: 'a' }], jobs: [], guests: [{ id: 'cursor', name: 'Grok', sessions: [1, 2, 3, 4, 5].map((i) => ({ id: 'g' + i })) }, { id: 'oc', name: 'OC', sessions: [] }, { id: 'z', name: 'Z', sessions: [{ id: 'z1' }] }] };
+  const main = L.officeLayout(scene);
+  const c = L.campus(scene, main, true);
+  assert.deepEqual(c.wings.map((w) => w.id), ['cursor', 'z'], 'an empty squad gets no room');
+  let edge = main.W / 2;
+  for (const r of [c.games, ...c.wings]) {
+    assert.ok(Math.abs(r.x - r.W / 2 - edge) < 1e-9);
+    edge = r.x + r.W / 2;
+  }
+  assert.ok(Math.abs(c.right - edge) < 1e-9);
+  for (const s of c.stations) {
+    const w = c.wings.find((x) => x.id === s.squad);
+    assert.ok(Math.abs(s.x - w.x) + 1 < w.W / 2 && Math.abs(s.z) + 1 < main.D / 2);
+  }
+  const spots = new Set(c.stations.map((s) => s.x + '|' + s.z));
+  assert.equal(spots.size, c.stations.length);
+  assert.equal(L.campus({ sessions: [], guests: null }, main, false).cx, 0, 'alone, nothing moves');
+});
+
+test('mcpOf: a readable name, a badge, and only for MCP calls', () => {
+  assert.equal(L.mcpOf({ verb: 'running', target: 'x' }), null);
+  assert.equal(L.mcpOf({ verb: 'calling', target: '' }), null);
+  const f = L.mcpOf({ verb: 'calling', target: 'plugin_firebase_firebase · deploy' });
+  assert.deepEqual([f.name, f.badge, f.tool], ['Firebase', 'FI', 'deploy']);
+  assert.equal(L.mcpOf({ verb: 'calling', target: 'claude_ai_Claude_Docs · read' }).name, 'Claude Docs');
+});

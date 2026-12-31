@@ -20,6 +20,7 @@ const jobs = require('./jobs');
 const scene = require('./scene');
 const reply = require('./reply');
 const memory = require('./memory');
+const guests = require('./guests');
 
 module.exports = {
   // settings + fs helpers
@@ -77,6 +78,8 @@ module.exports = {
   scene,
   reply,
   memory,
+  // the other coding agents on this machine (Grok Build, Cursor, OpenCode)
+  guests,
   agentTree: agents.listAgents,
   runningAgents: agents.runningCount,
 };

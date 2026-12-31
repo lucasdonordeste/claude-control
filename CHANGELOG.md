@@ -4,6 +4,38 @@ All notable changes to **Claude Control** are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.15.0]
+
+The Agent Office gets neighbours: Grok Build, Cursor and OpenCode sessions work
+next door, and whoever is free meets in the game room.
+
+### Added
+
+- **An office for each other squad.** Sessions of Grok Build / Cursor and of
+  OpenCode active in the last six hours appear in rooms of their own, with their
+  subagents, what they are doing, their to-dos and their conversation. It is
+  read-only: their local files are read, nothing is written or sent, and a
+  question is answered in its own tool. Their permission prompts are not
+  recorded in those files, so they cannot be shown. If a tool changes its
+  format, the office says it could not be read and everything else keeps
+  working. Off via `claudeControl.missionControl.otherAgents`.
+- **A game room.** Idle agents play real matches of four in a row, shown live on
+  the screen, or chat on the sofa, then say goodbye. Offices also borrow each
+  other's idle people. All of it is scripted, in English and Portuguese, and
+  spends no tokens: no model is called and no session is touched. Lines do not
+  repeat until all have been used, and real work always interrupts. Off via
+  `claudeControl.missionControl.gameRoom`.
+- **MCP servers you can see.** While a session or a helper calls one, its
+  screen shows the server's name, a coloured badge and the tool, and a courier
+  in a cap of that colour delivers a box to the desk.
+- **A project switch in the office**: only this project, or all of them, with
+  how many sessions are left out. It is the same setting the Live tab uses.
+
+### Fixed
+
+- The memory shelf ignored the project scope and listed every project. With
+  "only this project" on, the other projects' memory folders are not opened.
+
 ## [1.14.0]
 
 You can now work from the Agent Office: read a conversation, answer Claude and

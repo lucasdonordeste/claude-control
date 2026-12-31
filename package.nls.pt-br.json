@@ -45,5 +45,7 @@
   "config.mc.quality.low": "Sem bloom, densidade de pixels menor.",
   "config.mc.reducedMotion": "Mission Control calmo: sem rotação automática, sem partículas, sem pulsar. Também segue a preferência de movimento reduzido do sistema.",
   "command.rate.title": "Avaliar o Claude Control na loja",
+  "config.mc.otherAgents": "Mostra as sessões do Grok Build, do Cursor e do OpenCode em escritórios próprios, ao lado do Claude. Somente leitura, a partir de arquivos desta máquina.",
+  "config.mc.gameRoom": "Uma sala de jogos onde quem está livre joga e conversa. As falas são locais e prontas: não gasta tokens.",
   "config.mc.officeName": "Nome mostrado no letreiro neon e no título do Escritório de Agentes. Vazio usa o padrão."
 }

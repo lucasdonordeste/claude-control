@@ -120,6 +120,46 @@
     };
   }
 
+  // Everything beside Claude's office, on the same floor and just as deep: the
+  // game room, then one office for each other squad. Claude's own room stays
+  // where it always was, centred on the origin.
+  const GAMES_W = 5.6;
+  const MIN_WING = 5;
+  function campus(scene, main, games) {
+    let x = main.W / 2;
+    const out = { games: null, wings: [], stations: [] };
+    if (games) {
+      out.games = { x: x + GAMES_W / 2, W: GAMES_W };
+      x += GAMES_W;
+    }
+    const pairs = Math.max(1, Math.floor((main.D - 3.6) / PAIR_DZ));
+    const z0 = -((pairs - 1) * PAIR_DZ) / 2 - 0.5;
+    for (const q of (scene && scene.guests) || []) {
+      const people = (q.sessions || []).slice().sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      if (!people.length) continue;
+      const cols = Math.ceil(people.length / (pairs * 2));
+      const W = Math.max(MIN_WING, cols * DESK_DX + 1);
+      const cx = x + W / 2;
+      people.forEach((d, i) => {
+        const row = Math.floor(i / cols);
+        const front = row % 2 === 0;
+        const zc = z0 + Math.floor(row / 2) * PAIR_DZ;
+        out.stations.push({
+          key: stationKey('guest', d.id), kind: 'guest', data: d, squad: q.id,
+          x: cx + ((i % cols) - (cols - 1) / 2) * DESK_DX,
+          z: front ? zc + 0.55 : zc - 0.55,
+          rotY: front ? 0 : Math.PI,
+        });
+      });
+      out.wings.push({ id: q.id, name: q.name, x: cx, W });
+      x += W;
+    }
+    out.W = x + main.W / 2;
+    out.cx = (x - main.W / 2) / 2;
+    out.right = x;
+    return out;
+  }
+
   // Where a session's running subagents sit, in the station's local frame: each at
   // a small table of their own, either side of the desk. Past two, the rest are a
   // count on the label — a crowd around one desk reads as noise.
@@ -292,6 +332,21 @@
     };
   }
 
+  // The MCP server behind a tool call, for the screens and the courier: a name to
+  // read, up to two letters for its badge, and a colour that is always the same.
+  // No logos: those belong to their owners, and nothing here goes online.
+  function mcpOf(activity) {
+    if (!activity || activity.verb !== 'calling') return null;
+    const [raw, ...tool] = String(activity.target || '').split(' · ');
+    // plugin_firebase_firebase, claude_ai_Claude_Docs, plugin_claude-platform_docs
+    const words = raw.replace(/^(plugin|claude_ai|user|project)[_-]/i, '').split(/[_\s-]+/).filter(Boolean);
+    const seen = words.filter((w, i) => w.toLowerCase() !== (words[i - 1] || '').toLowerCase());
+    if (!seen.length) return null;
+    const name = seen.map((w) => w[0].toUpperCase() + w.slice(1)).join(' ').slice(0, 24);
+    const badge = (seen.length > 1 ? seen[0][0] + seen[1][0] : seen[0].slice(0, 2)).toUpperCase();
+    return { id: raw, name, badge, hue: Math.floor(hash(name.toLowerCase()) * 360), tool: tool.join(' · ') };
+  }
+
   // What a person is doing, from their session's state — drives the pose.
   function poseFor(kind, d) {
     if (!d) return 'idle';
@@ -374,12 +429,13 @@
           String(a.id).localeCompare(String(b.id))
       )
       .map((s) => 'session:' + s.id)
-      .concat(((scene && scene.jobs) || []).map((j) => 'job:' + j.short));
+      .concat(((scene && scene.jobs) || []).map((j) => 'job:' + j.short))
+      .concat(((scene && scene.guests) || []).flatMap((q) => q.sessions.map((s) => 'guest:' + s.id)));
   }
 
   const api = {
     hash, statusColor, ctxColor, jobColor, visibleAgents, diffEvents, focusOrder, STATUS_COLOR,
-    castFor, findPath, officeLayout, stationOrder, swapOrder, helperSeats, assignNames, lookFor, poseFor, NAMES, HELPER_SEATS,
+    castFor, findPath, officeLayout, campus, mcpOf, stationOrder, swapOrder, helperSeats, assignNames, lookFor, poseFor, NAMES, HELPER_SEATS,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CCMission = api;

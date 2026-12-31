@@ -60,6 +60,10 @@ Run **Claude Control: Open the Agent Office** (or the 🚀 in the panel's title 
 - **Monitors show the real thing**: what each session is doing now, the last things it did, and its task progress.
 - **An hourglass per desk** is the context used. **The wall** has the 5-hour and weekly limits and the actual time.
 - **The whiteboard** (**B**) is every session's real tasks. **The bookshelf** (**M**) is Claude's memories, searchable; when a session reads or writes one, its person goes and takes that book.
+- **Other squads next door**: Grok Build / Cursor and OpenCode sessions get their own offices, with their real activity, to-dos, questions and conversation. Read-only, from their local files; turn it off with `claudeControl.missionControl.otherAgents`.
+- **A game room**: idle agents play four in a row, chat on the sofa and lend a hand in other offices. Scripted, so it spends no tokens; real work always interrupts. Turn it off with `claudeControl.missionControl.gameRoom`.
+- **MCP calls you can see**: the server's name and badge on the screen, and a courier who delivers its box to the desk.
+- **This project or all of them**: one switch decides which sessions, squads and memories are shown.
 - **Hire** (**C**) a new agent with a name, a folder, a first task and its permissions; **dismiss** one, which ends the real session after a confirmation and keeps the conversation; **rename** anyone; **arrange** the desks (**O**); adopt **pets**.
 - **In English or Portuguese**: set `claudeControl.language`, or let it follow the editor.
 - **Day and night** (**N**), **live image tuning** (**G**), reduced-motion and low-power modes. Rendered only while visible, bundled locally: no network.
@@ -136,6 +140,8 @@ It makes exactly **two** network requests, both to Anthropic, both switchable of
 
 Neither is telemetry: nothing is ever reported *about* you, to us or to anyone. We have no server.
 
+If you use Grok Build, Cursor or OpenCode, the Agent Office also reads their local session files, read-only and only while it is open. With "only this project" on, the conversations of other projects are not read. Off via `claudeControl.missionControl.otherAgents`.
+
 Everything else — sessions, subagents, metrics, health checks — is computed by reading your local files. **Transcripts are never uploaded and never leave the machine**, and the Doctor's secret scanner only ever displays a masked value (`pk_4••••552G`); the full credential is written nowhere except back into your own config or your clipboard, and only when you ask for it.
 
 ## Requirements
@@ -155,7 +161,7 @@ Everything else — sessions, subagents, metrics, health checks — is computed 
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). It's a small, no-build plain-JS extension: `npm install`, then press **F5** to launch an Extension Development Host. `npm test` runs the unit tests and `npm run lint` the linter.
 
-The data layer lives in `src/` — one focused module per concern (`registry`, `session`, `agents`, `metrics`, `doctor`, `config`, `hooklib`, `actions`), all pure enough to test without VS Code. The webview is four plain scripts in `media/`, loaded in order: `icons` → `ui` → `views` → `main`. The Agent Office is `media/mission-layout.js` (pure, unit-tested), `media/mission-people.js` (the characters) and `media/mission.js` (the three.js scene); three.js itself is a vendored bundle rebuilt with `npm run vendor:three`.
+The data layer lives in `src/` — one focused module per concern (`registry`, `session`, `agents`, `metrics`, `doctor`, `config`, `hooklib`, `actions`, `guests`), all pure enough to test without VS Code. The webview is four plain scripts in `media/`, loaded in order: `icons` → `ui` → `views` → `main`. The Agent Office is `media/mission-layout.js` (pure, unit-tested), `media/mission-people.js` (the characters), `media/mission-play.js` (the game and the dialogues, pure) and `media/mission.js` (the three.js scene); three.js itself is a vendored bundle rebuilt with `npm run vendor:three`.
 
 ## License
 

@@ -108,6 +108,21 @@ function sessionNode(s, group) {
   };
 }
 
+// The other squads (src/guests.js), drawn with the same people and desks. null
+// until they have been looked for once: "not yet" is not "nobody there".
+function guestSquad(q) {
+  return {
+    id: str(q.id, 24),
+    name: str(q.name, 40),
+    error: !!q.error,
+    more: num(q.more),
+    hidden: num(q.hidden),
+    sessions: (Array.isArray(q.sessions) ? q.sessions : [])
+      .filter((s) => s && s.sessionId)
+      .map((s) => ({ ...sessionNode(s, q.name), tool: str(s.tool, 40) })),
+  };
+}
+
 // usage: the raw /usage payload (five_hour / seven_day); burn: metrics.burnRate
 // output per window. Either may be null — the HUD then just leaves the gauge out.
 function gauge(win, burn, now) {
@@ -137,7 +152,7 @@ function jobNode(j) {
   };
 }
 
-function build(live, usage, burn, now) {
+function build(live, usage, burn, now, guests, scoped) {
   live = live || {};
   const sessions = [];
   for (const g of Array.isArray(live.groups) ? live.groups : []) {
@@ -151,6 +166,8 @@ function build(live, usage, burn, now) {
   return {
     at: num(now) || Date.now(),
     sessions,
+    scoped: !!scoped, // only this window's project is shown
+    guests: Array.isArray(guests) ? guests.map(guestSquad) : null,
     jobs: (Array.isArray(live.jobs) ? live.jobs : []).slice(0, 24).map(jobNode),
     totals: {
       sessions: sessions.length,

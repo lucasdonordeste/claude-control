@@ -28,3 +28,13 @@ test('shelves: open projects first, index left out, linked folders once', () => 
   assert.deepEqual(shelves([], { dir: path.join(dir, 'nope') }), []);
   fs.rmSync(dir, { recursive: true });
 });
+
+test('shelves: with `only`, other projects stay on their own shelves', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-mem-'));
+  for (const d of ['-w-app', '-w-other']) {
+    fs.mkdirSync(path.join(dir, d, 'memory'), { recursive: true });
+    fs.writeFileSync(path.join(dir, d, 'memory', 'fact.md'), 'a fact');
+  }
+  assert.equal(shelves(['/w/app'], { dir }).length, 2);
+  assert.deepEqual(shelves(['/w/app'], { dir, only: true }).map((s) => s.project), ['app']);
+});

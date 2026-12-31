@@ -144,7 +144,16 @@
         h.trip = { i: 0, phase: 'out', left: trip.stay || 3, ...trip };
         return true;
       };
+      // Already up and resting somewhere: get up from there and go here instead.
+      h.divert = (trip) => {
+        if (!h.trip || h.trip.phase !== 'there' || !trip.out.length) return false;
+        h.trip.next = trip;
+        h.trip.onEnd = null;
+        h.trip.left = 0;
+        return true;
+      };
       h.recall = () => {
+        if (h.trip) h.trip.next = null;
         if (h.trip && h.trip.phase === 'down') (h.trip.phase = 'rise'), (h.trip.k = 1 - h.trip.k);
         else if (h.trip && h.trip.phase === 'there' && h.trip.seat) h.trip.left = 0;
         else if (h.trip && h.trip.phase !== 'back' && h.trip.phase !== 'rise') {
@@ -248,12 +257,14 @@
           } else if (T.phase === 'there') {
             T.left -= dt;
             if (T.face) face(Math.atan2(T.face.x - h.pos.x, T.face.z - h.pos.z), dt);
-            play(T.seat ? 'relax' : T.act === 'drink' || T.act === 'read' ? 'stand' : T.act || 'stand');
+            play(T.seat ? T.act || 'relax' : T.act === 'drink' || T.act === 'read' ? 'stand' : T.act || 'stand');
             if (T.left <= 0) {
               T.phase = T.seat ? 'rise' : 'back';
               T.k = 0;
               T.i = 0;
             }
+          } else if (T.next) {
+            h.trip = { i: 0, phase: 'out', left: T.next.stay || 3, ...T.next };
           } else if (walk(T.back, dt)) {
             h.trip = null;
             if (T.onEnd) T.onEnd();
@@ -273,6 +284,23 @@
         for (const x of posed) x.q.copy(x.b.quaternion);
 
         h.hold(dt);
+        // Both hands under a box, on the way there.
+        if (h.load) {
+          g.updateMatrixWorld(true);
+          const fx = Math.sin(h.heading);
+          const fz = Math.cos(h.heading);
+          for (const [side, r] of [['L', -0.17], ['R', 0.17]]) reach(arms[side], v[5].set(h.pos.x + fx * 0.32 - fz * r, 1.02, h.pos.z + fz * 0.32 + fx * r), 1);
+          h.load.position.set(h.pos.x + fx * 0.38, 1.1, h.pos.z + fz * 0.38);
+          h.load.rotation.y = h.heading;
+        }
+        // A hand out over the game table, to where the piece goes.
+        const to = h.trip && h.trip.phase === 'there' ? h.trip.reach : null;
+        if (to) h.aim = to;
+        h.arm = (h.arm || 0) + ((to ? 1 : 0) - (h.arm || 0)) * (1 - Math.exp(-7 * dt));
+        if (h.aim && h.arm > 0.01) {
+          g.updateMatrixWorld(true);
+          reach(arms.R, v[5].copy(h.aim), h.arm);
+        }
         // Hands on the keys, once seated.
         const goal = h.state === 'seat' && c.hands ? 1 : 0;
         h.ik += (goal - h.ik) * (1 - Math.exp(-6 * dt));
@@ -387,14 +415,14 @@
       };
       const p = { root: g, coat, path: [], goal: null, fresh: true, heading: Math.random() * 6 };
       // A happy lap around where it is, when stroked.
-      p.lap = (L, W, D, blocks) => {
+      p.lap = (route) => {
         const o = { x: g.position.x, z: g.position.z };
         const ring = [];
         for (let i = 1; i <= 5; i++) ring.push({ x: o.x + Math.sin(i * 1.257) * 0.9, z: o.z + (1 - Math.cos(i * 1.257)) * 0.9 });
         let from = o;
         const way = [];
         for (const to of ring) {
-          const leg = L.findPath(W, D, blocks, from, to).slice(1);
+          const leg = route(from, to).slice(1);
           way.push(...leg);
           if (leg.length) from = leg[leg.length - 1];
         }

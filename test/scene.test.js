@@ -109,3 +109,13 @@ test('mergePets: known coats only, once each, and none removes the entry', () =>
   p = scene.mergePets(p, 'session:a', []);
   assert.deepEqual(p, {});
 });
+
+test('other squads: null until looked for, then nodes with no paths in them', () => {
+  assert.equal(scene.build(live, null, null, 1).guests, null);
+  const sc = scene.build(live, null, null, 1, [{ id: 'cursor', name: 'Grok', hidden: 2, sessions: [{ sessionId: 'cursor-1', tool: 'Grok Build', file: '/secret/x.jsonl', status: 'busy' }, {}] }], true);
+  assert.equal(sc.guests[0].sessions.length, 1);
+  assert.equal(sc.guests[0].sessions[0].tool, 'Grok Build');
+  assert.equal(sc.guests[0].hidden, 2);
+  assert.equal(sc.scoped, true);
+  assert.ok(!JSON.stringify(sc.guests).includes('/secret'));
+});

@@ -46,7 +46,8 @@ function head(file) {
 }
 
 // [{ project, here, items: [{ file, name, description, type, at }] }], with the
-// projects of `cwds` (what is open or running now) first.
+// projects of `cwds` (what is open or running now) first — or, with `only`,
+// nothing but those: the other projects' folders are not even opened.
 function shelves(cwds, opts) {
   const root = (opts && opts.dir) || path.join(CLAUDE_DIR, 'projects');
   const enc = new Map((cwds || []).filter(Boolean).map((c) => [String(c).replace(/[^a-zA-Z0-9]/g, '-'), path.basename(c)]));
@@ -59,6 +60,7 @@ function shelves(cwds, opts) {
   const out = [];
   let left = MAX_FILES;
   const seen = new Set(); // two project dirs can link to one memory folder
+  if (opts && opts.only) dirs = dirs.filter((d) => enc.has(d));
   dirs.sort((a, b) => (enc.has(b) ? 1 : 0) - (enc.has(a) ? 1 : 0));
   for (const d of dirs) {
     if (left <= 0) break;

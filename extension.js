@@ -761,6 +761,7 @@ function refreshLive() {
   alertWaiting(lastLive);
   if (currentProvider) currentProvider.pushUsage();
   MissionControl.push();
+  MissionControl.lookAround();
   maybeIntroduce().catch(() => {});
   try {
     updateStatusBar();
@@ -1936,6 +1937,10 @@ async function typeSteps(ch, steps) {
 }
 
 const MissionControl = {
+  guests: claude.guests.create(),
+  squads: null, // null until the first look
+  squadsOf: '', // the scope they were read for
+  looking: false,
   sending: new Set(),
   panel: null,
   provider: null,
@@ -1976,11 +1981,49 @@ const MissionControl = {
     return !!(this.panel && this.panel.visible);
   },
 
+  // What this window shows, by the same rule as the live list: its folders and
+  // their other checkouts, or everything.
+  scope() {
+    if (!projectScope()) return [null, 'all'];
+    const { realDir } = claude.worktree;
+    const dirs = new Set([...projectRoots(), ...scopedRoots()].map((r) => realDir(r)));
+    return [(cwd) => !!cwd && dirs.has(realDir(cwd)), [...dirs].join('|')];
+  },
+  shelves() {
+    return claude.memory.shelves(this.places(), { only: projectScope() });
+  },
+
+  // The other squads are read on their own, after Claude's sessions are already
+  // on screen: slow or broken, they never hold this office back.
+  async lookAround() {
+    if (!this.visible()) return;
+    if (this.looking) return void (this.again = true);
+    this.looking = true;
+    try {
+      const [inScope, key] = this.scope();
+      const squads = cfg('missionControl.otherAgents', true) ? await this.guests.collect(Date.now(), inScope, key) : [];
+      this.squads = squads;
+      this.squadsOf = key;
+    } catch (e) {
+      this.squads = [];
+      this.squadsOf = this.scope()[1];
+    } finally {
+      this.looking = false;
+    }
+    if (this.again) {
+      this.again = false; // the scope changed meanwhile: that answer is stale
+      return this.lookAround();
+    }
+    this.push();
+  },
+
   push() {
     if (!this.panel || !this.ready || !this.panel.visible) return;
     let scene;
     try {
-      scene = claude.scene.build(lastLive, lastUsage, currentBurn(claude.readUsageHistory()), Date.now());
+      // Read for another scope: not this one's to show, even for a moment.
+      if (this.squads && this.squadsOf !== this.scope()[1]) this.squads = null;
+      scene = claude.scene.build(lastLive, lastUsage, currentBurn(claude.readUsageHistory()), Date.now(), this.squads, projectScope());
     } catch (e) {
       return;
     }
@@ -1996,6 +2039,8 @@ const MissionControl = {
         i18n: i18n.bundle(),
         reducedMotion: cfg('missionControl.reducedMotion', false),
         quality: cfg('missionControl.quality', 'high'),
+        lang: i18n.lang(),
+        gameRoom: cfg('missionControl.gameRoom', true) !== false,
         officeName: String(cfg('missionControl.officeName', '') || '').slice(0, 40),
         seats: claude.scene.mergeSeats(extState && extState.get(SEATS_KEY), []),
         names: claude.scene.mergeNames(extState && extState.get(NAMES_KEY)),
@@ -2013,6 +2058,10 @@ const MissionControl = {
       if (extState) await extState.update(SEATS_KEY, claude.scene.mergeSeats(m.seats, extState.get(SEATS_KEY)));
       return;
     }
+    if (m.type === 'scope') {
+      await this.provider.onMessage({ type: 'toggleProjectScope' });
+      return this.post({ type: 'memories', shelves: this.shelves() });
+    }
     if (m.type === 'openSidebar') return vscode.commands.executeCommand('claudeControl.showLive');
     if (m.type === 'rename') {
       if (extState) await extState.update(NAMES_KEY, claude.scene.mergeNames(extState.get(NAMES_KEY), m.key, m.name));
@@ -2025,11 +2074,11 @@ const MissionControl = {
     try {
       if (m.type === 'talk') return await this.talk(m.sid);
       if (m.type === 'reply') return await this.reply(m);
-      if (m.type === 'memories') return this.post({ type: 'memories', shelves: claude.memory.shelves(this.places()) });
+      if (m.type === 'memories') return this.post({ type: 'memories', shelves: this.shelves() });
       if (m.type === 'openMemory') {
         // Only a file the shelf itself lists: the webview never names a path freely.
         const file = String(m.file || '');
-        if (claude.memory.shelves(this.places()).some((s) => s.items.some((i) => i.file === file))) openDoc(file);
+        if (this.shelves().some((s) => s.items.some((i) => i.file === file))) openDoc(file);
         return;
       }
       if (m.type === 'places') return this.post({ type: 'places', places: this.places() });
@@ -2067,7 +2116,12 @@ const MissionControl = {
 
   async talk(sid) {
     const s = this.session(String(sid || ''));
-    if (!s) return;
+    if (!s) {
+      // Another squad's: there to be read, never typed into.
+      const turns = await this.guests.conversation(String(sid || '')).catch(() => []);
+      if (turns) this.post({ type: 'talk', sid: String(sid), channel: '', menu: null, turns });
+      return;
+    }
     const ch = await channelOf(s);
     let menu = null;
     if (ch && ch.kind === 'tmux' && s.waiting) {
@@ -2168,7 +2222,7 @@ const MissionControl = {
       // The people: models are fetched from media/, their textures from blobs.
       `connect-src ${webview.cspSource} blob:; ` +
       `script-src 'nonce-${nonce}';`;
-    const scripts = ['vendor/three.min.js', 'mission-layout.js', 'mission-people.js', 'mission.js']
+    const scripts = ['vendor/three.min.js', 'mission-layout.js', 'mission-people.js', 'mission-play.js', 'mission.js']
       .map((f) => `  <script nonce="${nonce}" src="${uri(f)}"></script>`)
       .join('\n');
     return `<!DOCTYPE html>
