@@ -4,6 +4,35 @@ All notable changes to **Claude Control** are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0]
+
+Mission Control becomes the **Agent Office**: your Claude Code sessions as a
+team working in a realistic 3D office. And a way to rate the extension.
+
+### Added
+
+- **Agent Office (3D).** Each live session is a person at a desk, with a stable
+  name and look; the pose follows the session — typing, watching a command,
+  leaning back idle, or standing with a hand up when it is waiting for you.
+  Monitors draw what the session is doing; running subagents sit on stools
+  beside it; background agents have desks of their own. A whiteboard shows the
+  real task board, a wall clock the real time, a neon sign the office's name
+  (new setting `claudeControl.missionControl.officeName`). Day/night toggle
+  (**N**), auto-rotate, a roster of everyone at the bottom, and the same detail
+  panel and actions as before.
+- **Rendering**: PBR materials with procedural wood, plaster and fabric maps,
+  rounded geometry everywhere, image-based lighting from a prefiltered room
+  environment, ACES tone mapping, soft directional shadows fitted to the room,
+  exponential fog matched to the sky, bloom limited to emissive screens and
+  bulbs, MSAA + SMAA, instanced books, leaves and particles, camera damping,
+  a subtle shake and confetti on events, walls that cut away when the camera
+  goes behind them. Frame-rate independent, clamped after a tab switch.
+- **Rate it.** *Claude Control: Rate Claude Control on the store* (also in the
+  panel's ⋯ menu) opens the reviews page of the store the install came from —
+  Open VSX for Cursor and VSCodium, the Marketplace for VS Code. After a week
+  and several days of real use it asks once, politely; "Later" waits a month,
+  and it never asks more than three times or after you rate or decline.
+
 ## [1.11.0]
 
 Mission Control: every session, its subagents and your background agents as a

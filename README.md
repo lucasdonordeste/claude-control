@@ -19,11 +19,11 @@ Watch every live session and its subagent tree, get told the moment one needs yo
 <br />
 <br />
 
-### Mission Control — your agents, in 3D
+### Agent Office — your agents, in 3D
 
-<img src="https://raw.githubusercontent.com/lucasdonordeste/claude-control/main/media/mission.png" alt="Mission Control — sessions as glowing cores with subagents in orbit, a radar floor, HUD gauges and a detail panel" width="720" />
+<img src="https://raw.githubusercontent.com/lucasdonordeste/claude-control/main/media/mission.png" alt="Agent Office — an isometric 3D office where each Claude Code session is a person at a desk, subagents sit on stools beside them, with a task whiteboard, name chips and a roster" width="720" />
 
-Every live session as a glowing core, its subagents in orbit, background agents on an outer ring — and the one waiting for you lit by a beam. Click to fly to it; Enter to resume.
+Every live session is a person at a desk; its subagents pull up stools beside it; the one that needs you stands up and waves. Click someone to see what they are doing; Enter to resume.
 
 <br />
 
@@ -50,16 +50,17 @@ Claude Control reads all of it — from `~/.claude` and your project's `.claude/
 
 ## Features
 
-### 🛰️ Mission Control — the whole fleet at a glance
+### 🏢 Agent Office — the whole team at a glance
 
-Run **Claude Control: Open Mission Control** (or the 🚀 in the panel's title bar) for a full-tab, game-like 3D view of everything running on the machine:
+Run **Claude Control: Open the Agent Office** (or the 🚀 in the panel's title bar) for a full-tab, game-like 3D office with everything running on the machine:
 
-- **Sessions are cores** coloured by state — working, idle, running a command, or **waiting for you** (amber, with a light beam you can spot from across the scene). Each is ringed by its **context gauge** and **task progress**.
-- **Subagents orbit** their session, bright and fast while they run, drifting out once they return — with a live link and a travelling pulse to their parent.
-- **Projects are star systems** on a radar floor, the open one at the centre; **background agents** (`claude --bg`) ride an outer orbit.
-- **A HUD** with session/agent counts, the 5-hour and weekly gauges with burn-down, and an **event feed** of what just happened.
-- **Fly-to and act**: click a session (or press ←/→) to fly the camera to it and open its detail — question, context, tasks, subagents — with Resume/Attach, Files, Transcript and Stop. **W** jumps to whatever needs you.
-- Renders only while visible, respects reduced motion, has a low-power mode, and bundles three.js locally — no network.
+- **Every session is a person at a desk**, with a name chip and a pose that says what it is doing: **typing** while it works, **watching the terminal** while a command runs, **leaning back** when idle — and **standing up, hand raised**, with a "!" bubble and an amber ring, when it is **waiting for you**.
+- **Monitors show the real thing**: scrolling code with the current activity in the title bar, a green terminal while a command runs, a big "?" when it needs you, a screensaver when idle.
+- **Subagents pull up a stool** beside their session, laptop on their knees; **background agents** (`claude --bg`) get desks of their own.
+- **A task whiteboard** on the wall (to do / doing / done, from the sessions' real task lists), a **wall clock** that tells the actual time, and a neon sign with your office's name (`claudeControl.missionControl.officeName`).
+- **Day and night**: sunlight through the windows with soft shadows and dust in the beams, or a night skyline with warm pendant lamps — toggle with **N**.
+- **A HUD** with counts, the 5-hour and weekly gauges, an event feed, and a **roster** of everyone in the office — click a name (or press ←/→) to fly to them and open their detail with Resume/Attach, Files, Transcript and Stop. **W** jumps to whoever needs you.
+- Built with three.js PBR rendering — image-based lighting, ACES tone mapping, soft shadows, subtle bloom and SMAA — rendered only while visible, with reduced-motion and low-power modes, and bundled locally: no network.
 
 ### 📡 Live — every session, everywhere
 
@@ -152,7 +153,7 @@ Everything else — sessions, subagents, metrics, health checks — is computed 
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). It's a small, no-build plain-JS extension: `npm install`, then press **F5** to launch an Extension Development Host. `npm test` runs the unit tests and `npm run lint` the linter.
 
-The data layer lives in `src/` — one focused module per concern (`registry`, `session`, `agents`, `metrics`, `doctor`, `config`, `hooklib`, `actions`), all pure enough to test without VS Code. The webview is four plain scripts in `media/`, loaded in order: `icons` → `ui` → `views` → `main`. Mission Control is `media/mission-layout.js` (pure, unit-tested) and `media/mission.js` (the three.js scene); three.js itself is a vendored bundle rebuilt with `npm run vendor:three`.
+The data layer lives in `src/` — one focused module per concern (`registry`, `session`, `agents`, `metrics`, `doctor`, `config`, `hooklib`, `actions`), all pure enough to test without VS Code. The webview is four plain scripts in `media/`, loaded in order: `icons` → `ui` → `views` → `main`. The Agent Office is `media/mission-layout.js` (pure, unit-tested) and `media/mission.js` (the three.js scene); three.js itself is a vendored bundle rebuilt with `npm run vendor:three`.
 
 ## License
 

@@ -4,39 +4,85 @@ const L = require('../media/mission-layout');
 
 const s = (id, group, extra) => Object.assign({ id, group, status: 'idle', agents: [] }, extra);
 
-test('the same id lands in the same place every time', () => {
-  const a = L.layout({ sessions: [s('x', 'p'), s('y', 'p')] });
-  const b = L.layout({ sessions: [s('y', 'p'), s('x', 'p')] });
-  assert.deepEqual(a.sessions, b.sessions);
+test('the same id lands at the same desk every time', () => {
+  const a = L.officeLayout({ sessions: [s('x', 'p'), s('y', 'p')] });
+  const b = L.officeLayout({ sessions: [s('y', 'p'), s('x', 'p')] });
+  assert.deepEqual(
+    a.stations.map((t) => [t.key, t.x, t.z, t.rotY]),
+    b.stations.map((t) => [t.key, t.x, t.z, t.rotY])
+  );
 });
 
-test('the open workspace sits at the centre and other projects do not overlap it', () => {
-  const lay = L.layout({
-    sessions: [
-      s('a', 'ws', { isWorkspace: true }), s('b', 'ws', { isWorkspace: true }), s('c', 'ws', { isWorkspace: true }),
-      s('d', 'p1'), s('e', 'p1'), s('f', 'p2'), s('g', 'p3'), s('h', 'p3'), s('i', 'p3'),
-    ],
+test('desks never overlap and all sit inside the room, clear of the lounge', () => {
+  const sessions = [];
+  for (let i = 0; i < 23; i++) sessions.push(s('s' + i, 'p' + (i % 4), { isWorkspace: i < 3 }));
+  const lay = L.officeLayout({ sessions, jobs: [{ short: 'j1' }, { short: 'j2' }] });
+  assert.equal(lay.stations.length, 25);
+  for (const t of lay.stations) {
+    assert.ok(Math.abs(t.x) + 0.85 <= lay.W / 2, `${t.key} past the side wall`);
+    assert.ok(Math.abs(t.z) + 1.3 <= lay.D / 2, `${t.key} past the back or front edge`);
+    assert.ok(t.x - 0.85 > -lay.W / 2 + 4.0, `${t.key} in the lounge`);
+  }
+  for (let i = 0; i < lay.stations.length; i++) {
+    for (let j = i + 1; j < lay.stations.length; j++) {
+      const A = lay.stations[i];
+      const B = lay.stations[j];
+      const apart = Math.abs(A.x - B.x) >= 1.7 || Math.abs(A.z - B.z) >= 0.9;
+      assert.ok(apart, `${A.key} overlaps ${B.key}`);
+    }
+  }
+});
+
+test('the open workspace gets the first desks, background jobs the last', () => {
+  const lay = L.officeLayout({
+    sessions: [s('b', 'other'), s('a', 'ws', { isWorkspace: true })],
+    jobs: [{ short: 'j1' }],
   });
-  const ws = lay.groups.find((g) => g.name === 'ws');
-  assert.equal(ws.x, 0);
-  assert.equal(ws.z, 0);
-  for (let i = 0; i < lay.groups.length; i++) {
-    for (let j = i + 1; j < lay.groups.length; j++) {
-      const A = lay.groups[i];
-      const B = lay.groups[j];
-      assert.ok(Math.hypot(A.x - B.x, A.z - B.z) >= A.radius + B.radius, `${A.name} overlaps ${B.name}`);
-    }
-  }
+  assert.deepEqual(lay.stations.map((t) => t.key), ['session:a', 'session:b', 'job:j1']);
 });
 
-test('background jobs orbit outside every project', () => {
-  const lay = L.layout({ sessions: [s('a', 'p1'), s('b', 'p2')], jobs: [{ short: 'j1' }, { short: 'j2' }] });
-  for (const g of lay.groups) {
-    for (const k of Object.keys(lay.jobs)) {
-      const p = lay.jobs[k];
-      assert.ok(Math.hypot(p.x, p.z) > Math.hypot(g.x, g.z) + g.radius);
-    }
-  }
+test('an empty office still has a room', () => {
+  const lay = L.officeLayout({ sessions: [] });
+  assert.equal(lay.stations.length, 0);
+  assert.ok(lay.W >= 12 && lay.D >= 8.6);
+});
+
+test('names are stable and unique, even past the name list', () => {
+  const keys = [];
+  for (let i = 0; i < L.NAMES.length + 5; i++) keys.push('session:' + i);
+  const a = L.assignNames(keys);
+  const b = L.assignNames(keys.slice().reverse());
+  assert.deepEqual(a, b);
+  assert.equal(new Set(Object.values(a)).size, keys.length);
+});
+
+test('looks are deterministic and well-formed', () => {
+  const a = L.lookFor('session:abc');
+  assert.deepEqual(a, L.lookFor('session:abc'));
+  for (const k of ['skin', 'hair', 'shirt', 'pants']) assert.equal(typeof a[k], 'number');
+  assert.ok(a.style >= 0 && a.style <= 3);
+});
+
+test('poses follow the session state', () => {
+  assert.equal(L.poseFor('session', { status: 'waiting', waiting: true }), 'waiting');
+  assert.equal(L.poseFor('session', { status: 'busy' }), 'typing');
+  assert.equal(L.poseFor('session', { status: 'shell' }), 'watching');
+  assert.equal(L.poseFor('session', { status: 'idle' }), 'idle');
+  assert.equal(L.poseFor('job', { blocked: true }), 'waiting');
+  assert.equal(L.poseFor('job', { done: true }), 'idle');
+  assert.equal(L.poseFor('job', {}), 'typing');
+  assert.equal(L.poseFor('session', null), 'idle');
+});
+
+test('only running helpers get a stool, at most three', () => {
+  const agents = [
+    { id: 'a', running: true }, { id: 'b', running: false }, { id: 'c', running: true },
+    { id: 'd', running: true }, { id: 'e', running: true },
+  ];
+  const seats = L.helperSeats(agents);
+  assert.deepEqual(seats.map((x) => x.agent.id), ['a', 'c', 'd']);
+  assert.equal(new Set(seats.map((x) => x.seat)).size, 3);
+  assert.deepEqual(L.helperSeats(undefined), []);
 });
 
 test('only the most recent finished agents are drawn, every running one is', () => {

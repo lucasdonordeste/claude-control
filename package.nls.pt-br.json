@@ -38,9 +38,11 @@
   "config.statusBar.alignment": "De que lado da barra de status os medidores ficam.",
   "config.doctor.ignore": "Achados do diagnóstico que você dispensou, por id.",
   "command.searchPrompts.title": "Buscar no histórico de prompts",
-  "command.missionControl.title": "Abrir o Mission Control (3D)",
+  "command.missionControl.title": "Abrir o Escritório de Agentes (3D)",
   "config.mc.quality": "Qualidade de renderização do Mission Control. Baixa desliga o brilho (bloom) e reduz a densidade de pixels — para notebook na bateria ou área de trabalho remota.",
   "config.mc.quality.high": "Brilho (bloom) e densidade de pixels total.",
   "config.mc.quality.low": "Sem bloom, densidade de pixels menor.",
-  "config.mc.reducedMotion": "Mission Control calmo: sem rotação automática, sem partículas, sem pulsar. Também segue a preferência de movimento reduzido do sistema."
+  "config.mc.reducedMotion": "Mission Control calmo: sem rotação automática, sem partículas, sem pulsar. Também segue a preferência de movimento reduzido do sistema.",
+  "command.rate.title": "Avaliar o Claude Control na loja",
+  "config.mc.officeName": "Nome mostrado no letreiro neon e no título do Escritório de Agentes. Vazio usa o padrão."
 }

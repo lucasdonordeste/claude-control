@@ -10,6 +10,7 @@ const claude = require('./src/claude');
 const i18n = require('./src/i18n');
 const { usageStyle } = require('./src/statusbar');
 const session = require('./src/session');
+const rating = require('./src/rating');
 const t = i18n.t;
 
 // Poll cadence for plan usage. 60s keeps us under the endpoint's rate limit (the
@@ -51,6 +52,9 @@ function activate(context) {
     statusBarContexts.push(it);
   }
   updateStatusBar();
+  // Long enough after startup that it never lands on top of the editor opening.
+  const rateTimer = setTimeout(() => maybeAskRating(context).catch(() => {}), 3 * 60 * 1000);
+  context.subscriptions.push({ dispose: () => clearTimeout(rateTimer) });
 
   const pollTimer = setInterval(() => {
     if (statusBarEnabled() || (provider.view && provider.view.visible) || MissionControl.visible()) refreshUsage();
@@ -163,6 +167,7 @@ function activate(context) {
       vscode.env.openExternal(vscode.Uri.parse(claude.status.PAGE))
     ),
     vscode.commands.registerCommand('claudeControl.missionControl', () => MissionControl.open(context, provider)),
+    vscode.commands.registerCommand('claudeControl.rate', () => openReviews(context)),
     vscode.commands.registerCommand('claudeControl.metrics', async () => {
       await vscode.commands.executeCommand('claudeControlView.focus');
       provider.showTab('metrics');
@@ -223,6 +228,23 @@ function scopedRoots() {
   } catch (e) {
     return roots; // without git we can still match the plain paths
   }
+}
+
+// --- store rating ---
+// A one-time-ish nudge, earned by real use (see src/rating.js for the rules).
+const RATING_KEY = 'rating.state';
+function openReviews(context) {
+  return vscode.env.openExternal(vscode.Uri.parse(rating.reviewUrl(context.extension && context.extension.id)));
+}
+async function maybeAskRating(context) {
+  const now = Date.now();
+  const state = rating.touch(context.globalState.get(RATING_KEY), now);
+  await context.globalState.update(RATING_KEY, state);
+  if (!rating.shouldAsk(state, now)) return;
+  const pick = await vscode.window.showInformationMessage(t('rate.ask'), t('rate.now'), t('rate.later'), t('rate.never'));
+  const answer = pick === t('rate.now') ? 'rate' : pick === t('rate.never') ? 'never' : 'later';
+  await context.globalState.update(RATING_KEY, rating.answered(state, answer, Date.now()));
+  if (answer === 'rate') openReviews(context);
 }
 
 // --- project scope ---
@@ -1898,6 +1920,7 @@ const MissionControl = {
         i18n: i18n.bundle(),
         reducedMotion: cfg('missionControl.reducedMotion', false),
         quality: cfg('missionControl.quality', 'high'),
+        officeName: String(cfg('missionControl.officeName', '') || '').slice(0, 40),
       });
       this.push();
       return;

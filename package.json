@@ -1,8 +1,8 @@
 {
   "name": "claude-control",
   "displayName": "Claude Control",
-  "description": "Control panel for Claude Code — a 3D Mission Control of every live session, its subagents and your background agents; get told when one needs you, diagnose broken hooks and exposed secrets, see token & cache analytics, and edit models, permissions, MCP servers, skills and hooks without touching JSON. No telemetry.",
-  "version": "1.11.0",
+  "description": "Control panel for Claude Code — a 3D Agent Office where every live session, subagent and background agent works at a desk; get told when one needs you, diagnose broken hooks and exposed secrets, see token & cache analytics, and edit models, permissions, MCP servers, skills and hooks without touching JSON. No telemetry.",
+  "version": "1.12.0",
   "publisher": "lucasdonordeste",
   "author": {
     "name": "Lucas do Nordeste"
@@ -121,6 +121,12 @@
         "icon": "$(search)"
       },
       {
+        "command": "claudeControl.rate",
+        "title": "%command.rate.title%",
+        "category": "Claude Control",
+        "icon": "$(star-empty)"
+      },
+      {
         "command": "claudeControl.openStatusPage",
         "title": "%command.openStatusPage.title%",
         "category": "Claude Control",
@@ -138,6 +144,11 @@
           "command": "claudeControl.refresh",
           "when": "view == claudeControlView",
           "group": "navigation"
+        },
+        {
+          "command": "claudeControl.rate",
+          "when": "view == claudeControlView",
+          "group": "z_about@1"
         }
       ]
     },
@@ -310,6 +321,12 @@
             "%config.mc.quality.low%"
           ],
           "description": "%config.mc.quality%"
+        },
+        "claudeControl.missionControl.officeName": {
+          "type": "string",
+          "default": "",
+          "maxLength": 40,
+          "description": "%config.mc.officeName%"
         },
         "claudeControl.missionControl.reducedMotion": {
           "type": "boolean",

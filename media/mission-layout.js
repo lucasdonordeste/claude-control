@@ -1,11 +1,11 @@
-/* Claude Control — Mission Control: the pure half.
-   Where everything sits, what colour it is, and which events a new scene
-   represents compared with the last one. No DOM, no three.js — so it loads as a
+/* Claude Control — Agent Office: the pure half.
+   Where every desk sits, who sits at it (name, looks, pose), what colour a
+   state is, and which events a new scene represents compared with the last. No DOM, no three.js — so it loads as a
    classic script in the webview (window.CCMission) and as a CommonJS module
    under `node --test`. */
 (function (root) {
-  // Stable [0, 1) from a string: an id must land in the same spot, at the same
-  // orbital phase, every tick — or the scene reshuffles on every poll.
+  // Stable [0, 1) from a string: an id must get the same desk, name and looks
+  // every tick — or the office reshuffles on every poll.
   function hash(s) {
     let h = 2166136261;
     s = String(s || '');
@@ -36,77 +36,142 @@
   const JOB_COLOR = { blocked: 0xffc24b, working: 0x9d7bff, done: 0x5b6475 };
   const jobColor = (j) => (j.blocked ? JOB_COLOR.blocked : j.done ? JOB_COLOR.done : JOB_COLOR.working);
 
-  // Projects as star systems: the open workspace at the centre, every other
-  // project on a ring around it; inside a project, its sessions on a small ring.
-  // Sorted by id inside each group so a new session does not reorder the rest.
-  function layout(scene) {
-    const sessions = (scene && scene.sessions) || [];
-    const jobs = (scene && scene.jobs) || [];
-    const byGroup = new Map();
-    for (const s of sessions) {
-      const g = s.group || s.project || '';
-      if (!byGroup.has(g)) byGroup.set(g, { name: g, isWorkspace: false, sessions: [] });
-      const e = byGroup.get(g);
-      e.sessions.push(s);
-      if (s.isWorkspace) e.isWorkspace = true;
-    }
-    const groups = [...byGroup.values()];
-    groups.sort((a, b) => (b.isWorkspace - a.isWorkspace) || a.name.localeCompare(b.name));
-    const center = groups.length && groups[0].isWorkspace ? groups[0] : null;
-    const ring = center ? groups.slice(1) : groups;
-    // The ring has to clear the centre system and keep neighbours apart: no
-    // closer than the centre's radius plus the widest ring system, and with
-    // enough circumference that adjacent systems do not touch.
-    const sysR = (g) => (g.sessions.length <= 1 ? 0 : 2.3 + 0.5 * g.sessions.length) + 1.6;
-    const widest = ring.reduce((m, g) => Math.max(m, sysR(g)), 0);
-    const clearCentre = center ? sysR(center) + widest + 2.5 : 0;
-    const clearSides = ring.length > 1 ? (widest + 1.2) / Math.sin(Math.PI / ring.length) : 0;
-    const R = ring.length <= 1 && !center ? 0 : Math.max(8, clearCentre, clearSides);
-    const pos = Object.create(null);
-    const out = [];
-    const place = (g, gx, gz) => {
-      g.sessions.sort((a, b) => String(a.id).localeCompare(String(b.id)));
-      const m = g.sessions.length;
-      const r = m <= 1 ? 0 : 2.3 + 0.5 * m;
-      g.sessions.forEach((s, i) => {
-        const a = (i / Math.max(1, m)) * Math.PI * 2 + hash(g.name) * Math.PI;
-        pos[s.id] = { x: gx + Math.cos(a) * r, y: 0, z: gz + Math.sin(a) * r };
-      });
-      out.push({ name: g.name, isWorkspace: g.isWorkspace, x: gx, z: gz, radius: r + 1.6, count: m });
-    };
-    if (center) place(center, 0, 0);
-    ring.forEach((g, i) => {
-      const a = (i / Math.max(1, ring.length)) * Math.PI * 2 - Math.PI / 2;
-      place(g, Math.cos(a) * R, Math.sin(a) * R);
-    });
-    // Background sessions ride an outer orbit — further out than anything live,
-    // and raised, so they read as satellites rather than another project.
-    let extent = 0;
-    for (const g of out) extent = Math.max(extent, Math.hypot(g.x, g.z) + g.radius);
-    const jr = Math.max(7, extent + 4.5);
-    const jpos = Object.create(null);
-    const sortedJobs = jobs.slice().sort((a, b) => String(a.short).localeCompare(String(b.short)));
-    sortedJobs.forEach((j, i) => {
-      const a = (i / Math.max(1, sortedJobs.length)) * Math.PI * 2 + 0.4;
-      jpos[j.short] = { x: Math.cos(a) * jr, y: 1.6, z: Math.sin(a) * jr };
-    });
-    return { sessions: pos, groups: out, jobs: jpos, extent: Math.max(extent, sortedJobs.length ? jr : 0) };
+  // ---- the office ------------------------------------------------------------
+  // Every session gets a workstation; desks come in facing pairs (monitors back
+  // to back, people on the outside), like a real open-plan floor. The lounge —
+  // sofa, rug, bookshelf — takes the strip along the left wall, the windows run
+  // along the back wall. Sizes are in metres-ish scene units.
+  const DESK_DX = 2.9; // centre to centre along a row: desk + room for a helper's stool
+  const PAIR_DZ = 4.8; // centre to centre between facing pairs: two chairs and an aisle
+  const LOUNGE_W = 4.2;
+
+  function stationKey(kind, id) {
+    return kind + ':' + id;
   }
 
-  // One subagent's orbit around its parent. Running agents orbit close and fast;
-  // finished ones drift further out and slow down, so the eye goes to the work.
-  function agentOrbit(a, index, total) {
-    const h = hash(a.id);
-    const nested = a.depth > 0;
-    // Outside the context (1.32) and task (1.5) rings, so neither hides them.
-    const base = nested ? 0.45 : a.running ? 2.0 : 2.55;
+  // Workspace sessions first, then by project, then by id — stable across polls,
+  // and a project's people sit together.
+  function stationOrder(scene) {
+    const sessions = ((scene && scene.sessions) || []).slice().sort(
+      (a, b) =>
+        (b.isWorkspace ? 1 : 0) - (a.isWorkspace ? 1 : 0) ||
+        String(a.group || a.project || '').localeCompare(String(b.group || b.project || '')) ||
+        String(a.id).localeCompare(String(b.id))
+    );
+    const jobs = ((scene && scene.jobs) || []).slice().sort((a, b) => String(a.short).localeCompare(String(b.short)));
+    return sessions
+      .map((s) => ({ key: stationKey('session', s.id), kind: 'session', data: s }))
+      .concat(jobs.map((j) => ({ key: stationKey('job', j.short), kind: 'job', data: j })));
+  }
+
+  function officeLayout(scene) {
+    const order = stationOrder(scene);
+    const n = order.length;
+    const cols = Math.max(2, Math.min(5, Math.ceil(Math.sqrt(Math.max(1, n) * 1.3))));
+    const rows = Math.max(1, Math.ceil(n / cols));
+    const pairs = Math.ceil(rows / 2);
+    const W = Math.max(12, LOUNGE_W + cols * DESK_DX + 1.2);
+    const D = Math.max(8.6, 2.4 + pairs * PAIR_DZ + 1.2);
+    const x0 = -W / 2 + LOUNGE_W + DESK_DX / 2;
+    // The desk block is centred front-to-back, nudged toward the windows.
+    const z0 = -((pairs - 1) * PAIR_DZ) / 2 - 0.5;
+    const stations = order.map((o, i) => {
+      const row = Math.floor(i / cols);
+      const col = i % cols;
+      const pair = Math.floor(row / 2);
+      const zc = z0 + pair * PAIR_DZ;
+      // Row A sits in front with its back to the default camera; row B behind,
+      // facing it. rotY rotates the station's local frame, in which the person
+      // sits at +z looking toward the monitor at -z.
+      const front = row % 2 === 0;
+      return {
+        key: o.key,
+        kind: o.kind,
+        data: o.data,
+        x: x0 + col * DESK_DX,
+        z: front ? zc + 0.55 : zc - 0.55,
+        rotY: front ? 0 : Math.PI,
+      };
+    });
     return {
-      radius: base + (nested ? 0.08 * (index % 3) : 0.16 * (index % 4)),
-      speed: (a.running ? 0.9 : 0.12) * (h > 0.5 ? 1 : -1) * (nested ? 1.6 : 1),
-      phase: h * Math.PI * 2 + (index / Math.max(1, total)) * Math.PI * 2,
-      tilt: (h - 0.5) * 0.9,
-      size: nested ? 0.09 : a.running ? 0.19 : 0.1,
+      W,
+      D,
+      cols,
+      rows,
+      stations,
+      lounge: { x: -W / 2 + LOUNGE_W / 2, z: D / 4 },
+      extent: Math.hypot(W, D) / 2,
     };
+  }
+
+  // Where a session's running subagents sit, in the station's local frame:
+  // a stool either side of the desk, then one behind. Past three, the rest are
+  // a count on the label — a crowd around one desk reads as noise.
+  const HELPER_SEATS = [
+    // rotY turns a helper (who faces -z) toward the desk.
+    { x: 1.12, z: 0.35, rotY: Math.PI / 2.6 },
+    { x: -1.12, z: 0.35, rotY: -Math.PI / 2.6 },
+    { x: 0.6, z: 1.7, rotY: 0.3 },
+  ];
+  function helperSeats(agents) {
+    const running = (agents || []).filter((a) => a.running).slice(0, HELPER_SEATS.length);
+    return running.map((a, i) => ({ agent: a, seat: HELPER_SEATS[i] }));
+  }
+
+  // People's names: stable per id, unique within the office. A session title is
+  // a sentence; a name is what you can shout across the room.
+  const NAMES = [
+    'Joe', 'Vera', 'Téo', 'Mia', 'Otto', 'Luna', 'Beto', 'Nina', 'Caio', 'Lara', 'Davi', 'Iris',
+    'Ravi', 'Bia', 'Gael', 'Zoe', 'Enzo', 'Lia', 'Rui', 'Duda', 'Ivo', 'Ana', 'Leo', 'Maya',
+    'Tito', 'Cléo', 'Noah', 'Sol', 'Hugo', 'Alba', 'Vini', 'Kira',
+  ];
+  function assignNames(keys) {
+    const used = new Set();
+    const out = Object.create(null);
+    for (const k of keys.slice().sort()) {
+      let i = Math.floor(hash(k) * NAMES.length);
+      let name = NAMES[i];
+      let tries = 0;
+      while (used.has(name) && tries < NAMES.length) {
+        i = (i + 1) % NAMES.length;
+        name = NAMES[i];
+        tries++;
+      }
+      if (used.has(name)) name = NAMES[i] + ' ' + (tries + 1);
+      used.add(name);
+      out[k] = name;
+    }
+    return out;
+  }
+
+  // How a person looks, from their id: skin, hair, shirt, hairstyle, and whether
+  // they wear glasses or headphones. Deterministic, so nobody changes clothes on
+  // a poll.
+  const SKIN = [0xf1c7a5, 0xe0ac86, 0xc68a62, 0x9b6a45, 0x6f4a31, 0xf6d6bd];
+  const HAIR = [0x2a1d15, 0x4a2f1e, 0x7a4b28, 0xc8963e, 0xe5d1a0, 0x1b1b1f, 0x9c3b2a, 0x6b6f78];
+  const SHIRT = [0x3d6fd8, 0xd8573d, 0x3fae7c, 0x8a5cd8, 0xe2a23b, 0x2f9fb8, 0xd84f8a, 0x5d6b7a, 0xf0f0f0, 0x23395b];
+  function lookFor(key) {
+    const h = (salt) => hash(key + ':' + salt);
+    const pick = (list, salt) => list[Math.floor(h(salt) * list.length) % list.length];
+    return {
+      skin: pick(SKIN, 'skin'),
+      hair: pick(HAIR, 'hair'),
+      shirt: pick(SHIRT, 'shirt'),
+      pants: h('pants') > 0.5 ? 0x2b3140 : 0x4a3b2f,
+      style: Math.floor(h('style') * 4), // 0 short, 1 bun, 2 long, 3 cap
+      glasses: h('glasses') > 0.68,
+      headphones: h('phones') > 0.75,
+    };
+  }
+
+  // What a person is doing, from their session's state — drives the pose.
+  function poseFor(kind, d) {
+    if (!d) return 'idle';
+    if (kind === 'job') return d.blocked ? 'waiting' : d.done ? 'idle' : 'typing';
+    if (d.waiting || d.status === 'waiting') return 'waiting';
+    if (d.status === 'busy') return 'typing';
+    if (d.status === 'shell') return 'watching';
+    return 'idle';
   }
 
   // Which finished agents are still worth drawing: all running ones, plus the
@@ -178,7 +243,10 @@
       .concat(((scene && scene.jobs) || []).map((j) => 'job:' + j.short));
   }
 
-  const api = { hash, statusColor, ctxColor, jobColor, layout, agentOrbit, visibleAgents, diffEvents, focusOrder, STATUS_COLOR };
+  const api = {
+    hash, statusColor, ctxColor, jobColor, visibleAgents, diffEvents, focusOrder, STATUS_COLOR,
+    officeLayout, stationOrder, helperSeats, assignNames, lookFor, poseFor, NAMES, HELPER_SEATS,
+  };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CCMission = api;
 })(typeof window !== 'undefined' ? window : this);
