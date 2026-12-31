@@ -237,6 +237,8 @@ const RATING_KEY = 'rating.state';
 // Who sits where in the Agent Office, when someone rearranged the desks.
 const SEATS_KEY = 'office.seats';
 const NAMES_KEY = 'office.names';
+const GONE_KEY = 'office.gone'; // other squads' sessions that left: id -> until when
+const CREW_KEY = 'office.opencode'; // OpenCode sessions worked with from here
 const PETS_KEY = 'office.pets';
 function openReviews(context) {
   return vscode.env.openExternal(vscode.Uri.parse(rating.reviewUrl(context.extension && context.extension.id)));
@@ -1938,6 +1940,10 @@ async function typeSteps(ch, steps) {
 
 const MissionControl = {
   guests: claude.guests.create(),
+  opencode: claude.opencode.create(),
+  doing: null, // what our OpenCode server is running and waiting for
+  tabs: null, // Cursor's chat tabs open in this window, at the last look
+  hired: [], // names for the Cursor chats started from here, until they show up
   squads: null, // null until the first look
   squadsOf: '', // the scope they were read for
   looking: false,
@@ -2001,7 +2007,7 @@ const MissionControl = {
     this.looking = true;
     try {
       const [inScope, key] = this.scope();
-      const squads = cfg('missionControl.otherAgents', true) ? await this.guests.collect(Date.now(), inScope, key) : [];
+      const squads = cfg('missionControl.otherAgents', true) ? await this.staff(await this.guests.collect(Date.now(), inScope, key)) : [];
       this.squads = squads;
       this.squadsOf = key;
     } catch (e) {
@@ -2015,6 +2021,153 @@ const MissionControl = {
       return this.lookAround();
     }
     this.push();
+  },
+
+  // Who is really still in: whoever closed their terminal or tab goes home, and
+  // what our own OpenCode server is waiting for is put on their desk.
+  async staff(squads) {
+    const gone = { ...((extState && extState.get(GONE_KEY)) || {}) };
+    const before = JSON.stringify(gone);
+    const now = Date.now();
+    for (const q of squads) {
+      if (q.id === 'opencode') {
+        this.doing = await this.opencode.pending().catch(() => null);
+        claude.opencode.overlay(q.sessions, this.doing);
+        if (q.sessions.length) {
+          const ours = new Set((extState && extState.get(CREW_KEY)) || []);
+          q.sessions = claude.opencode.stillOpen(q.sessions, await claude.opencode.openFolders(this.opencode.pid()), ours);
+        }
+      } else if (q.id === 'cursor') {
+        const tabs = await this.cursor('composer.getOrderedSelectedComposerIds');
+        if (Array.isArray(tabs)) {
+          for (const s of q.sessions) {
+            if (tabs.includes(s.native)) delete gone[s.sessionId];
+            else if (this.tabs && this.tabs.includes(s.native) && s.status === 'idle') gone[s.sessionId] = now;
+          }
+          // Closed in the middle of a turn: goes once the turn is over.
+          const finishing = q.sessions.filter((s) => s.status !== 'idle' && !tabs.includes(s.native) && (this.tabs || []).includes(s.native));
+          this.tabs = tabs.concat(finishing.map((s) => s.native));
+        }
+        await this.christen(q.sessions);
+      }
+      // Back in as soon as there is something new in the session.
+      q.sessions = q.sessions.filter((s) => !(s.lastActivityAt <= gone[s.sessionId]));
+    }
+    for (const [id, at] of Object.entries(gone)) if (now - at > 24 * 3600 * 1000) delete gone[id];
+    if (extState && JSON.stringify(gone) !== before) await extState.update(GONE_KEY, gone);
+    return squads.filter((q) => q.error || q.sessions.length || q.hidden);
+  },
+  async sendHome(id) {
+    // A little ahead: stopping it still writes to its transcript.
+    if (extState) await extState.update(GONE_KEY, { ...(extState.get(GONE_KEY) || {}), [id]: Date.now() + 15000 });
+    this.lookAround();
+  },
+  async rename(key, name) {
+    if (!extState) return;
+    const names = claude.scene.mergeNames(extState.get(NAMES_KEY), key, name);
+    await extState.update(NAMES_KEY, names);
+    this.post({ type: 'names', names });
+  },
+  // The name chosen when hiring reaches its Cursor chat once the chat exists.
+  async christen(sessions) {
+    this.hired = this.hired.filter((h) => Date.now() - h.at < 5 * 60000);
+    for (const h of this.hired.slice()) {
+      const s = sessions.find((x) => x.startedAt >= h.at - 2000 && x.lastPrompt && h.task.startsWith(x.lastPrompt.slice(0, 60)));
+      if (!s) continue;
+      this.hired.splice(this.hired.indexOf(h), 1);
+      await this.rename('guest:' + s.sessionId, h.name);
+    }
+  },
+  // One of Cursor's own commands. In any other editor there are none.
+  async cursor(command, ...args) {
+    if (this.inCursor === undefined) this.inCursor = (await vscode.commands.getCommands(true)).includes('composer.createNew');
+    return this.inCursor ? vscode.commands.executeCommand(command, ...args) : undefined;
+  },
+  here: (cwd) => !!cwd && projectRoots().some((r) => claude.worktree.realDir(r) === claude.worktree.realDir(cwd)),
+
+  // Who can be hired on this machine.
+  async crews() {
+    const out = [{ id: 'claude', name: 'Claude Code' }];
+    if (!cfg('missionControl.otherAgents', true)) return out;
+    if (claude.opencode.installed()) out.push({ id: 'opencode', name: 'OpenCode' });
+    await this.cursor('composer.getOrderedSelectedComposerIds').catch(() => {});
+    if (this.inCursor && projectRoots().length) out.push({ id: 'cursor', name: 'Grok Build / Cursor' });
+    return out;
+  },
+
+  // How a session of another squad can be worked with right now.
+  guestChannel(s) {
+    if (s.tool !== 'OpenCode') return this.inCursor && this.here(s.cwd) && !s.waiting ? 'cursor' : '';
+    const mine = this.doing && this.doing.running.has(s.native);
+    return claude.opencode.installed() && (mine || s.menu || s.request || s.status === 'idle') ? 'opencode' : '';
+  },
+
+  async guestReply(s, m) {
+    const { opencode, reply } = claude;
+    const text = reply.cleanText(m.text);
+    if (s.tool !== 'OpenCode') {
+      // Cursor keeps "send" to itself, so the person presses it. Nothing is ever
+      // pasted blind: the focus could be on a file.
+      if (!text) return { ok: false, reason: 'invalid' };
+      if (!this.guestChannel(s)) return { ok: false, reason: 'unreachable' };
+      await vscode.env.clipboard.writeText(text);
+      await this.cursor('composer.focusComposer', s.native);
+      return { ok: true, note: 'pasted' };
+    }
+    const now = await this.opencode.pending();
+    if (m.askId) {
+      const q = now.questions.find((x) => x.id === m.askId);
+      if (!q) return { ok: false, reason: 'changed' };
+      const answers = opencode.answersFor(opencode.askOf(q), m.answers);
+      if (!answers) return { ok: false, reason: 'invalid' };
+      await this.opencode.answer(q, answers);
+    } else if (m.menu) {
+      const p = now.permissions.find((x) => x.id === m.menu.id);
+      const choice = p && opencode.replyOf(opencode.menuOf(p), Number(m.n));
+      if (!choice) return { ok: false, reason: 'changed' };
+      await this.opencode.permit(p, choice);
+    } else {
+      if (!text) return { ok: false, reason: 'invalid' };
+      if (s.menu || s.request) return { ok: false, reason: 'asking' };
+      if (s.status !== 'idle' && !now.running.has(s.native)) return { ok: false, reason: 'elsewhere' };
+      await this.opencode.say(s.native, s.cwd, text);
+      await this.keep(s.native);
+    }
+    return { ok: true };
+  },
+  // Sessions run by our server have no terminal of their own to be open.
+  async keep(id) {
+    if (extState) await extState.update(CREW_KEY, [id, ...(extState.get(CREW_KEY) || []).filter((x) => x !== id)].slice(0, 50));
+  },
+
+  async guestAct(m) {
+    const s = this.guests.find(String(m.sid || ''));
+    if (!s) return;
+    const oc = s.tool === 'OpenCode';
+    if (m.act === 'open') {
+      if (oc) return void this.provider.runInTerminal('OpenCode', 'opencode -s ' + s.native, s.cwd);
+      if (!this.here(s.cwd)) return void vscode.window.showInformationMessage(t('office.guest.otherWindow', s.cwd || '?'));
+      return void (await this.cursor('composer.openComposer', s.native));
+    }
+    if (m.act !== 'fire') return;
+    if (!oc && !this.here(s.cwd)) return void vscode.window.showInformationMessage(t('office.guest.otherWindow', s.cwd || '?'));
+    const go = t('office.guest.fireGo');
+    const name = String(m.name || s.title || s.tool).slice(0, 60);
+    const ok = await vscode.window.showWarningMessage(t('office.guest.fire', name), { modal: true, detail: t(oc ? 'office.guest.fireOpencode' : 'office.guest.fireCursor') }, go);
+    if (ok !== go) return;
+    if (oc) {
+      // Asked again: the dialog may have been open for a while.
+      const mine = (await this.opencode.pending()).running.has(s.native);
+      const fresh = this.guests.find(s.sessionId) || s;
+      if (!mine && fresh.status !== 'idle') return void vscode.window.showWarningMessage(t('office.fail.elsewhere'));
+      if (mine) await this.opencode.stop(s.native, s.cwd);
+      await this.opencode.archive(s.native, s.cwd);
+    } else {
+      await this.cursor('composer.cancelChat', s.native);
+      const tabs = await this.cursor('composer.getOrderedSelectedComposerIds');
+      if (Array.isArray(tabs) && tabs.includes(s.native)) await this.cursor('composer.closeComposerTab', s.native);
+    }
+    await this.sendHome(s.sessionId);
   },
 
   push() {
@@ -2064,8 +2217,7 @@ const MissionControl = {
     }
     if (m.type === 'openSidebar') return vscode.commands.executeCommand('claudeControl.showLive');
     if (m.type === 'rename') {
-      if (extState) await extState.update(NAMES_KEY, claude.scene.mergeNames(extState.get(NAMES_KEY), m.key, m.name));
-      return;
+      return this.rename(m.key, m.name);
     }
     if (m.type === 'pets') {
       if (extState) await extState.update(PETS_KEY, claude.scene.mergePets(extState.get(PETS_KEY), m.key, m.coats));
@@ -2081,8 +2233,9 @@ const MissionControl = {
         if (this.shelves().some((s) => s.items.some((i) => i.file === file))) openDoc(file);
         return;
       }
-      if (m.type === 'places') return this.post({ type: 'places', places: this.places() });
-      if (m.type === 'hire') return this.hire(m);
+      if (m.type === 'places') return this.post({ type: 'places', places: this.places(), crews: await this.crews() });
+      if (m.type === 'hire') return await this.hire(m);
+      if (m.type === 'guest') return await this.guestAct(m).catch((e) => void vscode.window.showErrorMessage(t('host.err.prefix') + (e.code === 'ENOENT' ? t('office.fail.missing') : e.message || e)));
     } catch (e) {
       vscode.window.showErrorMessage(t('host.err.prefix') + (e.message || e));
       return;
@@ -2111,15 +2264,16 @@ const MissionControl = {
   places() {
     const out = [...projectRoots()];
     for (const g of (lastLive && lastLive.groups) || []) for (const s of g.sessions || []) if (s.cwd) out.push(s.cwd);
+    for (const q of this.squads || []) for (const s of q.sessions) if (s.cwd) out.push(s.cwd);
     return [...new Set(out)].filter((d) => claude.dirExists(d)).slice(0, 30);
   },
 
   async talk(sid) {
     const s = this.session(String(sid || ''));
     if (!s) {
-      // Another squad's: there to be read, never typed into.
       const turns = await this.guests.conversation(String(sid || '')).catch(() => []);
-      if (turns) this.post({ type: 'talk', sid: String(sid), channel: '', menu: null, turns });
+      const g = this.guests.find(String(sid || ''));
+      if (turns && g) this.post({ type: 'talk', sid: String(sid), channel: this.guestChannel(g), menu: g.menu || null, turns });
       return;
     }
     const ch = await channelOf(s);
@@ -2147,10 +2301,15 @@ const MissionControl = {
     const sid = String(m.sid || '');
     const done = (ok, reason) => this.post({ type: 'replied', sid, ok, reason: reason || '' });
     const s = this.session(sid);
-    if (!s) return done(false, 'gone');
+    const guest = s ? null : this.guests.find(sid);
+    if (!s && !guest) return done(false, 'gone');
     if (this.sending.has(sid)) return done(false, 'busy');
     this.sending.add(sid);
     try {
+      if (guest) {
+        const r = await this.guestReply(guest, m);
+        return this.post({ type: 'replied', sid, reason: '', ...r });
+      }
       const { reply } = claude;
       const ch = await channelOf(s);
       if (!ch) return done(false, 'unreachable');
@@ -2181,7 +2340,7 @@ const MissionControl = {
       await typeSteps(ch, steps);
       done(true);
     } catch (e) {
-      done(false, 'failed');
+      done(false, e && e.code === 'ENOENT' ? 'missing' : 'failed');
     } finally {
       this.sending.delete(sid);
       for (const ms of [900, 2500]) {
@@ -2195,15 +2354,36 @@ const MissionControl = {
 
   // A new agent: a named session in a terminal of this window, so it can be
   // answered from the office from its first question on.
-  hire(m) {
-    const cwd = this.places().find((d) => d === m.cwd);
-    if (!cwd) return this.post({ type: 'hired', ok: false });
+  async hire(m) {
+    const fail = (reason) => this.post({ type: 'hired', ok: false, reason });
+    const cwd = m.crew === 'cursor' ? projectRoots()[0] : this.places().find((d) => d === m.cwd);
+    if (!cwd) return fail('folder');
     const one = (v, n) => claude.reply.cleanText(v).replace(/\s+/g, ' ').slice(0, n);
     const q = (v) => claude.actions.quoteFor(process.platform, v);
     const name = one(m.name, 24);
     const task = one(m.task, 4000);
     // Never a mode that skips the checks: that is chosen at a terminal, not here.
     const perm = ['manual', 'plan', 'acceptEdits'].includes(m.perm) ? m.perm : '';
+    if (m.crew === 'opencode' || m.crew === 'cursor') {
+      const text = claude.reply.cleanText(m.task);
+      if (m.crew === 'cursor' && !text) return fail('task');
+      try {
+        if (m.crew === 'opencode') {
+          const id = await this.opencode.hire({ dir: cwd, name, task: text, perm, model: await this.guests.lastModel('opencode') });
+          await this.keep(id);
+          if (name) await this.rename('guest:opencode-' + id, name);
+        } else {
+          // What Cursor itself runs for "new chat with this prompt".
+          if (name) this.hired.push({ name, task: text.replace(/\s+/g, ' '), at: Date.now() });
+          await this.cursor('composer.createNew', { partialState: { text, richText: text, unifiedMode: 'agent' }, autoSubmit: true, openInNewTab: true });
+        }
+      } catch (e) {
+        return fail(e && e.code === 'ENOENT' ? 'missing' : 'failed');
+      }
+      this.post({ type: 'hired', ok: true });
+      for (const ms of [1000, 4000, 9000]) setTimeout(() => refreshLive(), ms);
+      return;
+    }
     this.provider.runInTerminal(
       name || t('term.resume'),
       'claude' + (name ? ` -n ${q(name)}` : '') + (perm ? ` --permission-mode ${perm}` : '') + (task ? ` -- ${q(task)}` : ''),
@@ -2241,6 +2421,8 @@ ${scripts}
   },
 };
 
-function deactivate() {}
+function deactivate() {
+  MissionControl.opencode.dispose();
+}
 
 module.exports = { activate, deactivate };

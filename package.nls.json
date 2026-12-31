@@ -45,7 +45,7 @@
   "config.mc.quality.low": "No bloom, lower pixel density.",
   "config.mc.reducedMotion": "Calm Mission Control: no auto-rotation, no particle bursts, no pulsing. Also follows the OS reduced-motion preference.",
   "command.rate.title": "Rate Claude Control on the store",
-  "config.mc.otherAgents": "Show Grok Build, Cursor and OpenCode sessions in offices of their own beside Claude's. Read-only, from files on this machine.",
+  "config.mc.otherAgents": "Show Grok Build, Cursor and OpenCode sessions in offices of their own beside Claude's, to watch, talk to, hire and dismiss.",
   "config.mc.gameRoom": "A game room where idle people play and chat. Scripted and local: it uses no tokens.",
   "config.mc.officeName": "Name shown on the Agent Office's neon sign and title card. Empty uses the default."
 }

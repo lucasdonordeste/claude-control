@@ -302,14 +302,18 @@
           reach(arms.R, v[5].copy(h.aim), h.arm);
         }
         // Hands on the keys, once seated.
-        const goal = h.state === 'seat' && c.hands ? 1 : 0;
+        const lent = h.trip && h.trip.phase === 'there' && h.trip.seat ? h.trip.hands : null; // a borrowed laptop
+        if (lent) h.keys = lent;
+        const hands = lent || (h.state === 'seat' && c.hands) || (h.trip && h.keys) || c.hands;
+        if (!h.trip) h.keys = null;
+        const goal = lent || (h.state === 'seat' && c.hands) ? 1 : 0;
         h.ik += (goal - h.ik) * (1 - Math.exp(-6 * dt));
-        if (h.ik > 0.01 && c.hands) {
+        if (h.ik > 0.01 && hands) {
           g.updateMatrixWorld(true);
           for (const side of ['L', 'R']) {
             const ph = side === 'L' ? 0 : 1.7;
-            const tap = c.busy && !c.calm ? 1 : 0;
-            v[5].copy(c.hands[side]);
+            const tap = (c.busy || lent) && !c.calm ? 1 : 0;
+            v[5].copy(hands[side]);
             v[5].y += tap * 0.006 * Math.sin(t * 9 + ph + h.seed);
             v[5].x += tap * 0.012 * Math.sin(t * 2.3 + ph * 2 + h.seed);
             reach(arms[side], v[5], h.ik);

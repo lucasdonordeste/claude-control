@@ -60,8 +60,8 @@ Run **Claude Control: Open the Agent Office** (or the 🚀 in the panel's title 
 - **Monitors show the real thing**: what each session is doing now, the last things it did, and its task progress.
 - **An hourglass per desk** is the context used. **The wall** has the 5-hour and weekly limits and the actual time.
 - **The whiteboard** (**B**) is every session's real tasks. **The bookshelf** (**M**) is Claude's memories, searchable; when a session reads or writes one, its person goes and takes that book.
-- **Other squads next door**: Grok Build / Cursor and OpenCode sessions get their own offices, with their real activity, to-dos, questions and conversation. Read-only, from their local files; turn it off with `claudeControl.missionControl.otherAgents`.
-- **A game room**: idle agents play four in a row, chat on the sofa and lend a hand in other offices. Scripted, so it spends no tokens; real work always interrupts. Turn it off with `claudeControl.missionControl.gameRoom`.
+- **Other squads next door**: Grok Build / Cursor and OpenCode sessions get their own offices, with their real activity, to-dos, questions and conversation. Hire, message and dismiss them from there too: OpenCode through its own local server, Cursor through its own commands (there, a message is copied for you to paste). Turn it off with `claudeControl.missionControl.otherAgents`.
+- **A game room**: idle agents play four in a row and Reversi, chat on the sofa and lend a hand in other offices. Scripted, so it spends no tokens; real work always interrupts. Turn it off with `claudeControl.missionControl.gameRoom`.
 - **MCP calls you can see**: the server's name and badge on the screen, and a courier who delivers its box to the desk.
 - **This project or all of them**: one switch decides which sessions, squads and memories are shown.
 - **Hire** (**C**) a new agent with a name, a folder, a first task and its permissions; **dismiss** one, which ends the real session after a confirmation and keeps the conversation; **rename** anyone; **arrange** the desks (**O**); adopt **pets**.
@@ -140,7 +140,7 @@ It makes exactly **two** network requests, both to Anthropic, both switchable of
 
 Neither is telemetry: nothing is ever reported *about* you, to us or to anyone. We have no server.
 
-If you use Grok Build, Cursor or OpenCode, the Agent Office also reads their local session files, read-only and only while it is open. With "only this project" on, the conversations of other projects are not read. Off via `claudeControl.missionControl.otherAgents`.
+If you use Grok Build, Cursor or OpenCode, the Agent Office also reads their local session files, read-only and only while it is open. Nothing is sent to them until you hire, message or dismiss someone; for OpenCode that starts its own server on 127.0.0.1, password-protected, until the window closes. With "only this project" on, the conversations of other projects are not read. Off via `claudeControl.missionControl.otherAgents`.
 
 Everything else — sessions, subagents, metrics, health checks — is computed by reading your local files. **Transcripts are never uploaded and never leave the machine**, and the Doctor's secret scanner only ever displays a masked value (`pk_4••••552G`); the full credential is written nowhere except back into your own config or your clipboard, and only when you ask for it.
 

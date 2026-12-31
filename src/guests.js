@@ -8,7 +8,10 @@
 //                         ~/.grok/agent-host-daemon/sessions/<id>/meta.json
 //   OpenCode              ~/.local/share/opencode/opencode.db (SQLite)
 //
-// Read-only, and apart from Claude's own path on purpose: none of these formats
+//   Cursor                its own index of chats (state.vscdb, SQLite): which are
+//                         archived, which wait for an approval
+//
+// Read-only (src/opencode.js is what acts), and apart from Claude's own path on purpose: none of these formats
 // is a public contract, so any of them may change under us. When that happens
 // the squad says it could not be read — it never guesses, and nothing here can
 // take the Claude office down with it.
@@ -214,7 +217,17 @@ async function folderOf(slug, root) {
   return dir;
 }
 
-function cursorReader(home) {
+// Where Cursor keeps its index of chats.
+function cursorIndex(home, env) {
+  const dir =
+    process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
+    : process.platform === 'win32' ? env.APPDATA || path.join(home, 'AppData', 'Roaming')
+    : env.XDG_CONFIG_HOME || path.join(home, '.config');
+  return path.join(dir, 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+}
+
+function cursorReader(home, env) {
+  const index = cursorIndex(home, env);
   const projects = path.join(home, '.cursor', 'projects');
   const grok = path.join(home, '.grok', 'agent-host-daemon', 'sessions');
   let found = [];
@@ -274,6 +287,19 @@ function cursorReader(home) {
     return folders.get(t.slug);
   }
 
+  // What only Cursor's index knows. Without it (another version, no SQLite) the
+  // transcripts still tell the rest.
+  async function flagsOf(ids) {
+    const out = new Map();
+    if (!ids.length || !(await stat(index))) return out;
+    const rows = await query(
+      index,
+      `select composerId as id, isArchived as archived, json_extract(value,'$.hasBlockingPendingActions') as blocked from composerHeaders where composerId in (${ids.map((id) => `'${id}'`).join(',')})`
+    ).catch(() => []);
+    for (const r of rows) out.set(r.id, { archived: !!r.archived, blocked: !!r.blocked });
+    return out;
+  }
+
   async function sessionOf(t, now, inScope) {
     const st = await stat(t.file);
     // Quiet itself, it may still have a subagent at work beside it.
@@ -292,6 +318,9 @@ function cursorReader(home) {
     if (status === 'idle' && agents.some((a) => a.running)) status = 'busy';
     return {
       sessionId: 'cursor-' + t.id,
+      native: t.id,
+      cwd,
+      open: info.end === 'open' || info.end === 'text',
       file: t.file,
       tool: meta ? 'Grok Build' : 'Cursor',
       title: one((meta && meta.title) || info.lastPrompt, 80),
@@ -315,8 +344,14 @@ function cursorReader(home) {
     async sessions(now, inScope) {
       await scan(now);
       const all = (await Promise.all(found.map((t) => sessionOf(t, now, inScope).catch(() => ({ unreadable: true }))))).filter(Boolean);
-      const list = all.filter((s) => s.sessionId);
-      if (!list.length && all.some((s) => s.unreadable)) throw new Error('unknown transcript format');
+      const read = all.filter((s) => s.sessionId);
+      const flags = await flagsOf(read.map((s) => s.native)); // held to UUID_RE by scan()
+      const list = read.filter((s) => !(flags.get(s.native) || {}).archived);
+      for (const s of list) {
+        if (s.status === 'waiting' || !s.open || !(flags.get(s.native) || {}).blocked) continue;
+        Object.assign(s, { status: 'waiting', waiting: true, waitingFor: 'permission', activity: s.recent[0] || null });
+      }
+      if (!read.length && all.some((s) => s.unreadable)) throw new Error('unknown transcript format');
       return { list, hidden: all.filter((s) => s.hidden).length };
     },
     name(sessions) {
@@ -409,6 +444,7 @@ function fromOpencode(rows, now) {
       return {
         sessionId: 'opencode-' + s.id,
         native: s.id,
+        cwd: s.directory,
         tool: 'OpenCode',
         title: one(s.title, 80),
         project: base(s.directory),
@@ -485,8 +521,22 @@ function opencodeReader(home, env) {
           `where p.session_id = '${s.native}' and json_extract(p.data,'$.type') = 'text' and coalesce(json_extract(p.data,'$.synthetic'),0) = 0 order by p.time_created desc, p.id desc limit 40`
       );
       const turns = [];
+      const failed = await query(db, `select json_extract(data,'$.error.name') as name, json_extract(data,'$.error.data.message') as why from message where session_id = '${s.native}' order by time_created desc, id desc limit 1`);
       for (const x of texts.reverse()) addTurn(turns, x.role === 'user' ? 'you' : 'claude', String(x.text || '').trim());
+      // A turn that failed says nothing in the chat: say why it is silent.
+      const f = failed[0];
+      if (f && f.name && f.name !== 'MessageAbortedError') turns.push({ who: 'claude', text: '⚠ ' + one(f.why || f.name, 600), at: 0 });
       return turns.slice(-24);
+    },
+    // The model most used lately, for whoever is hired next. Not simply the last
+    // one: that may have been a one-off that is no longer installed.
+    async lastModel() {
+      const [m] = await query(
+        db,
+        `select providerID, modelID from (select json_extract(data,'$.providerID') as providerID, json_extract(data,'$.modelID') as modelID, time_created as at from message where json_extract(data,'$.role') = 'assistant' ` +
+          `and json_extract(data,'$.finish') is not null and json_extract(data,'$.error') is null order by time_created desc limit 300) group by 1, 2 order by count(*) desc, max(at) desc limit 1`
+      ).catch(() => []);
+      return m && m.providerID && m.modelID ? { providerID: m.providerID, modelID: m.modelID } : null;
     },
   };
 }
@@ -496,7 +546,7 @@ function opencodeReader(home, env) {
 function create(opts) {
   const o = opts || {};
   const home = o.home || os.homedir();
-  const readers = o.readers || [cursorReader(home), opencodeReader(home, o.env || process.env)];
+  const readers = o.readers || [cursorReader(home, o.env || process.env), opencodeReader(home, o.env || process.env)];
   let known = new Map(); // session id -> { reader, session }: the only ones that can be asked about
 
   // One squad per tool that has someone in, or that could not be read. `inScope`
@@ -525,7 +575,13 @@ function create(opts) {
     const k = known.get(id);
     return k ? k.reader.turns(k.session) : null;
   }
-  return { collect, conversation };
+  // The session behind an id on screen, with what is needed to act on it.
+  const find = (id) => (known.get(id) || {}).session || null;
+  async function lastModel(id) {
+    const r = readers.find((x) => x.id === id);
+    return r && r.lastModel ? r.lastModel() : null;
+  }
+  return { collect, conversation, find, lastModel };
 }
 
 module.exports = { create, parseTranscript, statusOf, activityOf, typedText, fromOpencode, folderOf, RECENT_MS, BUSY_MS, MAX_DESKS };

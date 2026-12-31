@@ -87,6 +87,7 @@
     board: null,
     memories: null,
     places: [],
+    crews: [],
     custom: {}, // names given by hand, by station key
     cast: null,
     pets: {}, // coats adopted, by station key
@@ -852,6 +853,7 @@
   // The table with a real four-in-a-row on it, a sofa under the screen that shows
   // the match, and a rug.
   const CELL = 0.075;
+  const SQUARE = 0.082; // of the Reversi board
   const TABLE_Z = 0.7;
   const PLAYER_X = 0.72; // from the table's centre to each chair
   const DISC = [0, 0xf2b632, 0xe2523d];
@@ -901,6 +903,36 @@
     }
     const discs = new THREE.Group();
     rack.add(discs);
+    // The other game: a flat board, brought out when it is its turn.
+    const flat = new THREE.Group();
+    const size = P.SIDE * SQUARE;
+    const feltTex = own(
+      canvasTex(384, 384, (ctx, w, h) => {
+        ctx.fillStyle = '#1f7a4d';
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = '#0f4a2d';
+        ctx.lineWidth = 5;
+        for (let i = 0; i <= P.SIDE; i++) {
+          const p = (i * w) / P.SIDE;
+          ctx.beginPath();
+          ctx.moveTo(p, 0);
+          ctx.lineTo(p, h);
+          ctx.moveTo(0, p);
+          ctx.lineTo(w, p);
+          ctx.stroke();
+        }
+      })
+    );
+    const felt = mesh(own(new THREE.PlaneGeometry(size, size)), own(new THREE.MeshStandardMaterial({ map: feltTex, roughness: 0.9 })));
+    felt.rotation.x = -Math.PI / 2;
+    felt.position.y = 0.0215;
+    const frame = mesh(rbox(size + 0.04, 0.02, size + 0.04, 0.006), std(0x3a2418, 0.6, 0));
+    frame.position.y = 0.01;
+    const chips = new THREE.Group();
+    flat.add(frame, felt, chips);
+    flat.position.y = 0.737;
+    flat.visible = false;
+    table.add(flat);
     rack.rotation.y = Math.PI / 2; // each player has a side of it
     rack.position.y = 0.737;
     table.add(rack);
@@ -932,7 +964,7 @@
       { x: a.x - PLAYER_X, z: TABLE_Z, w: 0.36, d: 0.36 },
       { x: a.x + PLAYER_X, z: TABLE_Z, w: 0.36, d: 0.36 }
     );
-    room.games = { x: a.x, sofaZ, discs, tex, shown: '' };
+    room.games = { x: a.x, sofaZ, discs, rack, flat, chips, tex };
     drawTv(null);
   }
 
@@ -1991,7 +2023,7 @@
   // A quiet office is not a still one: now and then someone with nothing to do
   // stretches their legs — to the board, the books, the window, the sofa.
   function stroll(s, dt) {
-    if (s.pose !== 'idle' || !s.human || s.human.trip || s.act || s.kind === 'guest') return;
+    if (s.pose !== 'idle' || !s.human || s.human.trip || s.act) return;
     s.stroll -= dt;
     if (s.stroll > 0) return;
     s.stroll = 45 + Math.random() * 70;
@@ -2013,6 +2045,14 @@
       stand(-W / 2 + 1.1, -D / 2 + 2.2, -W / 2, -D / 2 + 2.2),
       stand(-W / 2 + 1.1, -D / 2 + 4.4, -W / 2, -D / 2 + 4.4),
     ];
+    // The game room's sofa is for anybody, when nobody is on it.
+    const g = room.games;
+    if (g && !acts.some((a) => a.type === 'chat') && ![...stations.values()].some((o) => o.human && o.human.trip && o.human.trip.lounge)) {
+      const x = g.x + (Math.random() < 0.5 ? -0.47 : 0.47);
+      const rest = { to: { x, z: g.sofaZ + 0.76 }, trip: { lounge: true, seat: { x, z: g.sofaZ + 0.04, heading: 0 }, stay: 25 + Math.random() * 30 } };
+      if (s.kind === 'guest') places.length = 0;
+      places.push(rest, rest);
+    } else if (s.kind === 'guest') return; // the rest of the furniture is Claude's
     const p = places[Math.floor(Math.random() * places.length)];
     sendTo(s, p.to, p.trip);
   }
@@ -2040,7 +2080,9 @@
   const leavers = new Set();
   function walkOut(s) {
     const h = s.human;
-    if (!h || s.kind === 'guest' || st.calm || leavers.size > 5) return;
+    if (!h || st.calm || leavers.size > 5) return;
+    // Their office may have gone with them: nobody walks where there is no floor.
+    if (st.campus && h.pos.x > st.campus.right - 0.3) return;
     const path = route({ x: h.pos.x, z: h.pos.z }, door());
     if (path.length < 2) return;
     s.human = null; // no longer the desk's to dispose of
@@ -2157,6 +2199,7 @@
   // no model called, no session touched, nothing in the feed. Real work always
   // wins — the moment a session moves, its person says goodbye and walks back.
   const acts = [];
+  let lastGame = Math.random() < 0.5 ? 'four' : 'reversi';
   let nextGame = 9;
   let nextChat = 22;
   let nextHelp = 14;
@@ -2207,6 +2250,7 @@
       s.act = null;
       if (s.human && s.human.trip && !(a.type === 'help' && s === a.people[0])) s.human.recall();
     }
+    if (a.bench) a.bench.away = 1; // a moment to stand up from it
     const i = acts.indexOf(a);
     if (i >= 0) acts.splice(i, 1);
   }
@@ -2225,6 +2269,23 @@
     const g = room.games;
     if (a.type === 'help') {
       const [boss, hand] = a.people;
+      // Beside the desk, where a helper of its own would sit, if that is free:
+      // they pull up a stool and are lent a laptop.
+      const taken = [...boss.helpers.values()].map((h) => h.group.position.x);
+      const seat = L.HELPER_SEATS.find((p) => !taken.some((x) => Math.abs(x - p.x) < 0.5));
+      if (seat) {
+        const at = spot(boss, seat);
+        const heading = boss.rotY + seat.rotY + Math.PI;
+        const local = (x, y, z) => {
+          const p = spot(boss, { x: seat.x + x, z: seat.z + z });
+          return new THREE.Vector3(p.x, y, p.z);
+        };
+        const trip = {
+          seat: { ...at, heading }, act: 'table', stay: 900, hands: { L: local(-0.09, 0.795, -0.3), R: local(0.09, 0.795, -0.3) },
+          onArrive: () => acts.includes(a) && lendBench(a, boss, seat),
+        };
+        if (sendOn(hand, spot(boss, { x: seat.x, z: seat.z + 0.62 }), trip)) return true;
+      }
       return [1.05, -1.05].some((x) => {
         const to = spot(boss, { x, z: 1.35 });
         return sendOn(hand, to, { face: spot(boss, { x: 0, z: 0.4 }), act: 'stand', stay: 900 });
@@ -2240,10 +2301,86 @@
       return sendOn(s, { x: seat.x, z: seat.z + 0.72 }, { seat, stay: 900 });
     });
   }
+  function lendBench(a, boss, seat) {
+    const g = new THREE.Group();
+    g.add(buildStool(), contact(0.75, 0.75, 0, 0, 0.5), buildBench(laptopFor({})).lap);
+    g.position.set(seat.x, 0, seat.z);
+    g.rotation.y = seat.rotY;
+    g.scale.setScalar(0.001);
+    boss.group.add(g);
+    a.bench = { g, size: 0, seat };
+    benches.add(a.bench);
+  }
+  const benches = new Set(); // what was lent, and is put away once they are up
+  function updateBenches(dt) {
+    for (const b of benches) {
+      b.size = Math.max(0, Math.min(1, b.size + (b.away ? (b.away -= dt) > 0 ? 0 : -dt * 3 : dt * 4)));
+      if (b.away && b.size <= 0) {
+        b.g.removeFromParent();
+        benches.delete(b);
+      } else b.g.scale.setScalar(Math.max(0.001, b.size));
+    }
+  }
   function clearDiscs() {
-    if (room.games) room.games.discs.clear(); // geometry and materials are shared
+    if (!room.games) return;
+    room.games.discs.clear(); // geometry and materials are shared
+    room.games.chips.clear();
+  }
+  const chipAt = (i) => ({ x: ((i % P.SIDE) - (P.SIDE - 1) / 2) * SQUARE, z: (Math.floor(i / P.SIDE) - (P.SIDE - 1) / 2) * SQUARE });
+  function putChip(i, who) {
+    const m = mesh(cyl(0.032, 0.032, 0.012, 24), discMat(who));
+    const p = chipAt(i);
+    m.position.set(p.x, 0.028, p.z);
+    m.userData = { i, who, flip: 0 };
+    room.games.chips.add(m);
+  }
+  function setTable(a) {
+    const g = room.games;
+    clearDiscs();
+    g.rack.visible = a.game === 'four';
+    g.flat.visible = a.game === 'reversi';
+    a.board = a.game === 'four' ? P.newBoard() : P.newReversi();
+    if (a.game === 'reversi') a.board.forEach((v, i) => v && putChip(i, v));
+  }
+  function playReversi(a) {
+    const g = room.games;
+    const me = a.turn + 1;
+    const mover = a.people[a.turn];
+    const i = P.chooseReversi(a.board, me);
+    a.wait = 1.4 + Math.random() * 1.2;
+    if (i != null) {
+      const d = P.place(a.board, i, me);
+      a.board = d.board;
+      putChip(i, me);
+      d.turned.forEach((x, n) => {
+        const m = g.chips.children.find((c) => c.userData.i === x);
+        if (m) Object.assign(m.userData, { who: me, flip: 1 + n * 0.25 });
+      });
+      const p = chipAt(i);
+      mover.human.trip.reach = new THREE.Vector3(g.x + p.x, 0.8, TABLE_Z + p.z);
+      a.people[1 - a.turn].human.trip.reach = null;
+    }
+    const over = !P.moves(a.board, 1).length && !P.moves(a.board, 2).length;
+    if (!over) {
+      drawTv(a);
+      if (i != null && Math.random() < 0.26) a.wait = Math.max(a.wait, speak(a, mover, line('rmove')));
+      a.turn = 1 - a.turn; // with no move to make, the other goes again
+      return;
+    }
+    const diff = P.count(a.board, 1) - P.count(a.board, 2);
+    const won = diff ? { who: diff > 0 ? 1 : 2, cells: [] } : null;
+    if (won) {
+      const w = a.people[won.who - 1];
+      wins[w.key] = (wins[w.key] || 0) + 1;
+      burstAt(new THREE.Vector3(g.x, 1.2, TABLE_Z), DISC[won.who], 26);
+    }
+    drawTv(a, won);
+    a.phase = 'over';
+    a.wait = 1.6;
+    a.queue = script(a, line(won ? 'rover' : 'rdraw'), won ? won.who - 1 : a.turn);
   }
   function playMove(a) {
+    if (a.game === 'reversi') return playReversi(a);
     const g = room.games;
     const mover = a.people[a.turn];
     const pick = P.choose(a.board, a.turn + 1);
@@ -2289,6 +2426,8 @@
         return finish(a); // someone was sent elsewhere
       }
     }
+    // A helper of its own needs that very spot: the visitor gives it back.
+    if (a.bench && a.phase !== 'bye' && [...a.people[0].helpers.values()].some((h) => Math.abs(h.group.position.x - a.bench.seat.x) < 0.5)) return finish(a);
     a.wait -= dt;
     if (a.wait > 0) return;
     if (a.queue.length) {
@@ -2306,9 +2445,8 @@
       a.wait = 1;
       if (a.type === 'game') {
         a.phase = 'play';
-        a.board = P.newBoard();
+        setTable(a);
         a.turn = Math.random() < 0.5 ? 0 : 1;
-        clearDiscs();
         drawTv(a);
       } else {
         a.phase = 'talk';
@@ -2329,6 +2467,16 @@
         m.userData.v += 3.2 * dt;
         m.position.y = Math.max(m.userData.y, m.position.y - m.userData.v * dt);
       }
+      // Turned discs roll over one after the other, and land in the new colour.
+      for (const m of g.chips.children) {
+        const u = m.userData;
+        if (!u.flip) continue;
+        u.flip = Math.max(0, u.flip - dt * 2.4);
+        const k = Math.min(1, u.flip);
+        m.rotation.x = k * Math.PI;
+        m.position.y = 0.028 + Math.sin(k * Math.PI) * 0.05;
+        if (k < 0.5) m.material = discMat(u.who);
+      }
     }
     if (!P || !g || st.calm || drag || Date.now() < partyEnd) return void acts.slice().forEach(finish);
     for (const a of acts.slice()) updateAct(a, dt);
@@ -2337,12 +2485,15 @@
       nextGame = 6;
       const two = pair([...stations.values()].filter(atDesk));
       if (two) {
-        begin('game', two, line('invite'));
+        const game = lastGame === 'four' ? 'reversi' : 'four'; // they take turns
+        lastGame = game;
+        begin('game', two, line(game === 'four' ? 'invite' : 'rinvite')).game = game;
         nextGame = 45 + Math.random() * 50;
       }
     }
     if (!on('chat') && (nextChat -= dt) <= 0) {
       nextChat = 8;
+      if ([...stations.values()].some((s) => s.human && s.human.trip && s.human.trip.lounge)) return; // the sofa is taken
       const two = pair([...stations.values()].filter(atDesk));
       if (two) {
         const lines = line(TOOL(two[0]) !== TOOL(two[1]) && Math.random() < 0.7 ? 'cross' : 'chat');
@@ -2375,20 +2526,24 @@
     const h = tex.image.height;
     ctx.fillStyle = '#0c111d';
     ctx.fillRect(0, 0, w, h);
-    const board = (a && a.board) || P.newBoard();
+    const flat = !!a && a.game === 'reversi';
+    const board = (a && a.board) || (flat ? P.newReversi() : P.newBoard());
+    const cols = flat ? P.SIDE : P.COLS;
+    const rows = flat ? P.SIDE : P.ROWS;
     const s = 46;
-    const x0 = (w - P.COLS * s) / 2;
+    const x0 = (w - cols * s) / 2;
     const y0 = 62;
-    ctx.fillStyle = '#2f62d8';
+    ctx.fillStyle = flat ? '#1f7a4d' : '#2f62d8';
     ctx.beginPath();
-    ctx.roundRect(x0 - 8, y0 - 8, P.COLS * s + 16, P.ROWS * s + 16, 14);
+    ctx.roundRect(x0 - 8, y0 - 8, cols * s + 16, rows * s + 16, 14);
     ctx.fill();
     board.forEach((v, i) => {
-      const cx = x0 + (i % P.COLS) * s + s / 2;
-      const cy = y0 + (P.ROWS - 1 - Math.floor(i / P.COLS)) * s + s / 2;
-      ctx.fillStyle = v ? hex(DISC[v]) : '#101a33';
+      const row = Math.floor(i / cols);
+      const cx = x0 + (i % cols) * s + s / 2;
+      const cy = y0 + (flat ? row : rows - 1 - row) * s + s / 2;
+      ctx.fillStyle = v ? hex(DISC[v]) : flat ? '#17613c' : '#101a33';
       ctx.beginPath();
-      ctx.arc(cx, cy, s * 0.4, 0, Math.PI * 2);
+      ctx.arc(cx, cy, s * (flat && !v ? 0.1 : 0.4), 0, Math.PI * 2);
       ctx.fill();
       if (won && won.cells.includes(i)) {
         ctx.strokeStyle = '#ffffff';
@@ -2553,6 +2708,27 @@
       return new THREE.MeshStandardMaterial({ color: 0x05080a, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 1, roughness: 0.2 });
     });
   }
+  // A table of their own with a laptop on it, so nobody types on their knees.
+  function buildBench(screen) {
+    const lap = new THREE.Group();
+    const laptop = new THREE.Group();
+    const lb = mesh(rbox(0.32, 0.018, 0.22, 0.008), LIB.mat.metal);
+    const ls = new THREE.Mesh(rbox(0.32, 0.2, 0.012, 0.006), screen);
+    ls.position.set(0, 0.1, -0.12);
+    ls.rotation.x = -0.25; // leans away from the sitter
+    laptop.add(lb, ls);
+    laptop.position.set(0, 0.745, -0.44);
+    const tt = mesh(rbox(0.62, 0.035, 0.46, 0.014), LIB.mat.desk);
+    tt.position.set(0, 0.718, -0.46);
+    lap.add(tt, contact(0.9, 0.7, 0, -0.46, 0.4));
+    for (const lx of [-0.27, 0.27]) {
+      const leg = mesh(rbox(0.03, 0.7, 0.38, 0.01), LIB.mat.darkMetal);
+      leg.position.set(lx, 0.35, -0.46);
+      lap.add(leg);
+    }
+    lap.add(laptop);
+    return { lap, ls };
+  }
   function syncHelpers(s) {
     if (s.kind === 'job') return;
     const seats = L.helperSeats(s.data.agents);
@@ -2587,29 +2763,9 @@
         look.style = 3;
         look.shirt = [0x2f9fb8, 0x8a5cd8, 0x3fae7c, 0xe2a23b, 0xd84f8a][Math.floor(L.hash(agent.type || 'x') * 5) % 5];
         const person = buildPerson(look, 0.86);
-        const lap = new THREE.Group();
+        const { lap, ls } = buildBench(laptopFor(agent));
         person.root.position.y = 0.02;
         person.root.visible = !realPeople();
-        const laptop = new THREE.Group();
-        const lb = mesh(rbox(0.32, 0.018, 0.22, 0.008), LIB.mat.metal);
-        const ls = new THREE.Mesh(
-          rbox(0.32, 0.2, 0.012, 0.006),
-          laptopFor(agent)
-        );
-        ls.position.set(0, 0.1, -0.12);
-        ls.rotation.x = -0.25; // leans away from the sitter
-        laptop.add(lb, ls);
-        laptop.position.set(0, 0.745, -0.44);
-        // A table of their own, so nobody types on their knees.
-        const tt = mesh(rbox(0.62, 0.035, 0.46, 0.014), LIB.mat.desk);
-        tt.position.set(0, 0.718, -0.46);
-        lap.add(tt, contact(0.9, 0.7, 0, -0.46, 0.4));
-        for (const lx of [-0.27, 0.27]) {
-          const leg = mesh(rbox(0.03, 0.7, 0.38, 0.01), LIB.mat.darkMetal);
-          leg.position.set(lx, 0.35, -0.46);
-          lap.add(leg);
-        }
-        lap.add(laptop);
         g.add(person.root, lap);
         g.position.set(seat.x, 0, seat.z);
         g.rotation.y = seat.rotY;
@@ -2985,8 +3141,7 @@
     st.scene = next;
     const lay = L.officeLayout(next, st.seats);
     st.layout = lay;
-    const people = lay.stations.length + (next.guests || []).reduce((n, q) => n + q.sessions.length, 0);
-    st.campus = L.campus(next, lay, !!P && st.gameRoom && !st.calm && st.webgl && realPeople() && people > 1);
+    st.campus = L.campus(next, lay, !!P && st.gameRoom && st.webgl);
     const guests = st.campus.stations;
     st.everyone = lay.stations.concat(guests);
     // Helpers draw from the same pool, so nobody shares a name with a desk.
@@ -3007,7 +3162,9 @@
       // someone opened another tool.
       const theirs = guests.flatMap((s0) => [s0.key, ...L.helperSeats(s0.data.agents).map((x) => 'agent:' + x.agent.id)]);
       const ours = Object.keys(st.names);
-      st.names = L.assignNames(ours.concat(theirs), { ...st.names });
+      const named = { ...st.names };
+      for (const s0 of guests) if (st.custom[s0.key]) named[s0.key] = st.custom[s0.key];
+      st.names = L.assignNames(ours.concat(theirs), named);
       st.cast = L.castFor(st.names, { ...faces, ...st.cast });
     }
     if (!st.webgl || !scene3) return renderHud();
@@ -3053,7 +3210,7 @@
     for (const [key, s] of stations) {
       if (!seen.has(key)) {
         burstAt(s.group.position.clone().setY(1.2), 0x8a93a6, 20);
-        walkOut(s);
+        if (s.kind !== 'guest' || (prev && prev.scoped === next.scoped)) walkOut(s);
         stations.delete(key);
         disposeStation(s);
       }
@@ -3451,7 +3608,7 @@
   function primary(key) {
     const d = entityData(key);
     if (!d) return;
-    if (key.startsWith('guest:')) return; // watched from here, run from its own tool
+    if (key.startsWith('guest:')) return vscode.postMessage({ type: 'guest', act: 'open', sid: d.id });
     if (key.startsWith('job:')) send('jobAction', { verb: 'attach', short: d.short });
     else send('resumeSession', sessionParams(d));
   }
@@ -3477,6 +3634,10 @@
       case 'changed': return tr('office.fail.changed');
       case 'asking': return tr('office.fail.asking');
       case 'invalid': return tr('office.fail.invalid');
+      case 'elsewhere': return tr('office.fail.elsewhere');
+      case 'missing': return tr('office.fail.missing');
+      case 'folder': return tr('office.fail.folder');
+      case 'task': return tr('office.fail.task');
       default: return tr('office.fail.failed');
     }
   };
@@ -3490,14 +3651,14 @@
     // The host always answers; this only covers a webview that lost the message.
     setTimeout(() => {
       if (st.sending[sid]) onReplied({ sid, ok: false, reason: 'failed' });
-    }, 15000);
+    }, 60000); // another tool may have to be started first
   }
   function onReplied(m) {
     const what = st.sent[m.sid] || {};
     delete st.sending[m.sid];
     if (m.ok) {
       for (const k of what.drafts || []) delete st.drafts[k];
-      flash(tr('office.sent', nameOf('session:' + m.sid)));
+      flash(m.note === 'pasted' ? tr('office.guest.pasted') : tr('office.sent', nameOf('session:' + m.sid) || nameOf('guest:' + m.sid)));
     } else {
       delete st.sent[m.sid];
       flash(failText(m.reason));
@@ -3517,7 +3678,7 @@
   function submitDraft(id) {
     const text = (st.drafts[id] || '').trim();
     if (id.startsWith('ask:')) {
-      const s = entityData('session:' + id.slice(4));
+      const s = entityData('session:' + id.slice(4)) || entityData('guest:' + id.slice(4));
       if (s && s.ask && text) sendAnswers(s);
     } else if (id.startsWith('menu:')) {
       const sid = id.slice(5);
@@ -3525,7 +3686,8 @@
       const o = menu && menu.options.find((x) => x.text);
       if (o && text) reply(sid, { menu, n: o.n, text }, { drafts: [id] });
     } else if (id.startsWith('say:')) {
-      if (text) reply(id.slice(12), { text }, { drafts: [id] });
+      const key = id.slice(4);
+      if (text) reply(key.slice(key.indexOf(':') + 1), { text }, { drafts: [id] });
     } else if (id === 'rename') {
       const key = st.renaming;
       st.renaming = '';
@@ -3536,7 +3698,7 @@
       if (st.scene) applyScene(st.scene);
       renderHud();
     } else if (id.startsWith('hire')) {
-      vscode.postMessage({ type: 'hire', name: st.drafts['hire.name'] || '', task: st.drafts['hire.task'] || '', cwd: st.drafts['hire.cwd'] || st.places[0] || '', perm: st.drafts['hire.perm'] || '' });
+      vscode.postMessage({ type: 'hire', name: st.drafts['hire.name'] || '', task: st.drafts['hire.task'] || '', cwd: st.drafts['hire.cwd'] || st.places[0] || '', perm: st.drafts['hire.perm'] || '', crew: st.drafts['hire.crew'] || 'claude' });
     }
   }
 
@@ -3593,6 +3755,7 @@
     }
     // Dismissing ends the real session. The host asks to confirm, natively.
     if (what === 'fire') {
+      if (key.startsWith('guest:')) return vscode.postMessage({ type: 'guest', act: 'fire', sid: d.id, name: nameOf(key) });
       if (key.startsWith('job:')) return send('jobAction', { verb: d.done ? 'rm' : 'stop', short: d.short });
       return send('killSession', { ...sessionParams(d), name: nameOf(key) + (d.title ? ' · ' + d.title : '') });
     }
@@ -3628,7 +3791,7 @@
     typedAt = Date.now();
     st.drafts[id] = ev.target.value;
     grow(ev.target);
-    if (id === 'find') renderHud();
+    if (id === 'find' || id === 'hire.crew') renderHud();
   });
   function grow(el) {
     if (el.tagName !== 'TEXTAREA') return;
@@ -3646,7 +3809,7 @@
         ev.target.blur();
         if (sheetField) openPanel(st.panel); // closes it; what was typed is kept
         else renderHud();
-      } else if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && !composing && !['hire.cwd', 'hire.perm'].includes(field)) {
+      } else if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && !composing && !['hire.cwd', 'hire.perm', 'hire.crew'].includes(field)) {
         ev.preventDefault();
         submitDraft(field);
       }
@@ -3788,12 +3951,13 @@
 
   // The question itself, answerable: the same block in the panel and the inbox.
   function askHtml(key, d) {
-    if (key.startsWith('guest:')) {
+    if (key.startsWith('guest:') && !(st.talk[d.id] && st.talk[d.id].channel)) {
       let g = `<div class="ask"><b class="kind">${esc(askTitle(d))}</b>`;
       for (const q of (d.ask && d.ask.questions) || []) {
         g += `<p class="q">${esc(q.question)}</p><ul class="seen">${q.options.map((o) => `<li>${esc(o.label)}</li>`).join('')}</ul>`;
       }
-      return g + `<p class="hintline">${esc(tr('office.guest.answer', d.tool))}</p></div>`;
+      if (!d.ask && d.activity) g += `<p class="q">${esc(verb(d.activity.verb))} ${esc(d.activity.target)}</p>`;
+      return g + `<p class="hintline">${esc(tr('office.guest.answer', d.tool))}</p><button class="pri" ${attrs({ do: 'open', key })}>${esc(tr('office.openToAnswer'))}</button></div>`;
     }
     if (key.startsWith('job:')) {
       return (
@@ -3864,9 +4028,7 @@
 
   function head(key, stateColor, stateText, sub) {
     const name =
-      key.startsWith('guest:')
-        ? esc(nameOf(key))
-        : st.renaming === key
+      st.renaming === key
         ? `<input data-draft="rename" maxlength="24" aria-label="${esc(tr('office.rename'))}">`
         : `<button class="name" ${attrs({ do: 'rename', key })} title="${esc(tr('office.rename'))}">${esc(nameOf(key))} <small>✎</small></button>`;
     return (
@@ -3893,11 +4055,11 @@
       h += `</ul>`;
     }
     h += `<div class="talk">${talk ? turnsHtml(talk.turns, nameOf(key)) || `<p class="hintline">${esc(tr('office.noTalk'))}</p>` : ''}</div>`;
-    if (key.startsWith('guest:')) return h + (s.waiting ? askHtml(key, s) : `<p class="hintline">${esc(tr('office.guest.readonly', s.tool))}</p>`);
     if (s.waiting) h += askHtml(key, s);
     else if (talk && talk.channel) h += field(sayKey(key), tr('office.sayTo', nameOf(key)), { sid: s.id });
-    else if (talk) h += `<p class="hintline">${esc(tr('office.unreachable'))}</p>`;
-    return h + footer(key, s.pid > 0);
+    else if (talk) h += `<p class="hintline">${esc(key.startsWith('guest:') ? tr('office.guest.readonly', s.tool) : tr('office.unreachable'))}</p>`;
+    if (talk && talk.channel === 'cursor' && !s.waiting) h += `<p class="hintline">${esc(tr('office.guest.pasteHint'))}</p>`;
+    return h + footer(key, s.pid > 0 || key.startsWith('guest:'));
   }
 
   function footer(key, stoppable) {
@@ -3987,15 +4149,25 @@
 
   function hireHtml() {
     const cur = st.drafts['hire.cwd'] || st.places[0] || '';
-    let h = `<div class="form"><label>${esc(tr('office.hire.name'))}<input data-draft="hire.name" maxlength="24"></label>`;
+    const crew = st.drafts['hire.crew'] || 'claude';
+    const local = crew === 'cursor'; // Cursor only opens chats in its own window's folder
+    let h = '<div class="form">';
+    if (st.crews.length > 1) {
+      h += `<label>${esc(tr('office.hire.crew'))}<select data-draft="hire.crew">`;
+      for (const c of st.crews) h += `<option value="${esc(c.id)}" ${c.id === crew ? 'selected' : ''}>${esc(c.name)}</option>`;
+      h += `</select></label>`;
+    }
+    h += `<label>${esc(tr('office.hire.name'))}<input data-draft="hire.name" maxlength="24"></label>`;
     h += `<label>${esc(tr('office.hire.where'))}<select data-draft="hire.cwd">`;
-    for (const p of st.places) h += `<option value="${esc(p)}" ${p === cur ? 'selected' : ''}>${esc(p.split(/[\\/]/).pop())} — ${esc(p)}</option>`;
-    h += `</select></label><label>${esc(tr('office.hire.perm'))}<select data-draft="hire.perm">`;
-    for (const [v, n] of [['', tr('office.perm.own')], ['manual', tr('office.perm.ask')], ['plan', tr('office.perm.plan')], ['acceptEdits', tr('office.perm.edits')]]) {
+    for (const p of local ? st.places.slice(0, 1) : st.places) h += `<option value="${esc(p)}" ${p === cur ? 'selected' : ''}>${esc(p.split(/[\\/]/).pop())} — ${esc(p)}</option>`;
+    h += `</select></label>`;
+    if (!local) h += `<label>${esc(tr('office.hire.perm'))}<select data-draft="hire.perm">`;
+    if (!local) for (const [v, n] of [['', tr('office.perm.own')], ['manual', tr('office.perm.ask')], ['plan', tr('office.perm.plan')], ['acceptEdits', tr('office.perm.edits')]]) {
       h += `<option value="${v}" ${v === (st.drafts['hire.perm'] || '') ? 'selected' : ''}>${esc(n)}</option>`;
     }
-    h += `</select></label><label>${esc(tr('office.hire.task'))}<textarea data-draft="hire.task" rows="4"></textarea></label>`;
-    h += `<p class="hintline">${esc(tr('office.hire.note'))}</p>`;
+    if (!local) h += `</select></label>`;
+    h += `<label>${esc(tr('office.hire.task'))}<textarea data-draft="hire.task" rows="4"></textarea></label>`;
+    h += `<p class="hintline">${esc(tr(crew === 'claude' ? 'office.hire.note' : local ? 'office.hire.noteCursor' : 'office.hire.noteOpencode'))}</p>`;
     h += `<button class="pri" data-do="send" data-id="hire" ${st.places.length ? '' : 'disabled'}>${esc(tr('office.hire.go'))}</button></div>`;
     return sheet('hire', tr('office.hire'), h);
   }
@@ -4345,6 +4517,7 @@
     }
     updateActs(dt);
     updateCourier(dt, t);
+    updateBenches(dt);
     updateLeavers(dt, t);
     updateDoor(dt);
     updateFx(dt);
@@ -4413,15 +4586,19 @@
       st.memories = m.shelves || [];
       fillShelf();
       renderSoon();
+    } else if (m.type === 'names') {
+      st.custom = m.names || {};
+      if (st.scene) applyScene(st.scene);
     } else if (m.type === 'places') {
       st.places = m.places || [];
+      st.crews = m.crews || [];
       renderHud();
     } else if (m.type === 'hired') {
       if (m.ok) {
         for (const k of ['hire.name', 'hire.task']) delete st.drafts[k];
         st.panel = '';
       }
-      flash(tr(m.ok ? 'office.hired' : 'office.fail.failed'));
+      flash(m.ok ? tr('office.hired') : failText(m.reason));
     } else if (m.type === 'scene' && m.scene) {
       const before = st.scene;
       applyScene(m.scene);

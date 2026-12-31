@@ -4,6 +4,39 @@ All notable changes to **Claude Control** are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.16.0]
+
+The neighbours are staff now: OpenCode and Grok Build / Cursor sessions can be
+hired, talked to and dismissed from the Agent Office, and whoever closes up
+goes home.
+
+### Added
+
+- **Work with OpenCode from the office.** Send messages, answer questions and
+  permission prompts, hire with a name, folder, permissions and first task, and
+  dismiss (the session is archived, the conversation kept). It goes through
+  OpenCode's own local server, started on first use, on 127.0.0.1 only, behind a
+  password made up for that run, and stopped with the window. A session in the
+  middle of a turn in its own terminal can be watched, not driven. Prompts are
+  shown for turns started from the office.
+- **Work with Grok Build / Cursor chats from the office**, when the extension
+  runs in Cursor: hire (a new agent chat with its first task), open and dismiss.
+  Cursor does not let extensions send to a chat that already exists, so a
+  message is copied and the chat opened, ready to paste.
+- **A helper gets a seat.** Someone called over from another office pulls up a
+  stool and is lent a laptop beside the desk.
+- **A second game.** Reversi takes turns with four in a row, on the table and on
+  the screen.
+- **Many more lines**, about twice as many, in both languages.
+
+### Changed
+
+- **Whoever closes up leaves.** An OpenCode session leaves when its terminal is
+  closed; a Cursor chat when it is archived or its tab is closed. They return
+  as soon as there is something new in the session.
+- The game room is always open, even with a single office, and one idle person
+  may rest on its sofa.
+
 ## [1.15.0]
 
 The Agent Office gets neighbours: Grok Build, Cursor and OpenCode sessions work

@@ -73,3 +73,36 @@ test('a damaged saved deck is ignored', () => {
   assert.deepEqual(c.left.chat, [2]);
   assert.ok(Array.isArray(c.draw('bye')));
 });
+
+test('Reversi: the opening, turning discs over, and full games to the end', () => {
+  const b = P.newReversi();
+  assert.equal(P.moves(b, 1).length, 4);
+  assert.equal(P.place(b, 0, 1), null, 'a move must turn something');
+  const d = P.place(b, P.moves(b, 1)[0], 1);
+  assert.deepEqual([P.count(d.board, 1), P.count(d.board, 2), d.turned.length], [4, 1, 1]);
+  for (let g = 0; g < 40; g++) {
+    const rnd = seeded(g + 1);
+    let board = P.newReversi();
+    let who = 1;
+    let n = 0;
+    while (P.moves(board, 1).length || P.moves(board, 2).length) {
+      const i = P.chooseReversi(board, who, rnd);
+      if (i != null) {
+        const before = P.count(board, 1) + P.count(board, 2);
+        board = P.place(board, i, who).board;
+        assert.equal(P.count(board, 1) + P.count(board, 2), before + 1);
+      } else assert.equal(P.moves(board, who).length, 0);
+      who = 3 - who;
+      assert.ok(++n < 80, 'it ends');
+    }
+  }
+});
+
+test('nothing is written twice', () => {
+  for (const book of Object.values(P.SCRIPTS)) {
+    for (const k of Object.keys(book)) {
+      const l = book[k].map((x) => JSON.stringify(x));
+      assert.equal(new Set(l).size, l.length, k);
+    }
+  }
+});

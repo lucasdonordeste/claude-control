@@ -119,7 +119,7 @@ function guestSquad(q) {
     hidden: num(q.hidden),
     sessions: (Array.isArray(q.sessions) ? q.sessions : [])
       .filter((s) => s && s.sessionId)
-      .map((s) => ({ ...sessionNode(s, q.name), tool: str(s.tool, 40) })),
+      .map((s) => ({ ...sessionNode(s, q.name), cwd: '', tool: str(s.tool, 40) })),
   };
 }
 
@@ -202,7 +202,7 @@ function board(live) {
 
 // Desk arrangement: only well-formed station keys, no duplicates. Keys absent
 // from this window (another project's sessions) keep their old relative place.
-const SEAT_RE = /^(session|job):[A-Za-z0-9_-]{1,80}$/;
+const SEAT_RE = /^(session|job|guest):[A-Za-z0-9_-]{1,80}$/;
 function mergeSeats(next, prev) {
   const clean = (l) => (Array.isArray(l) ? l : []).filter((k) => typeof k === 'string' && SEAT_RE.test(k));
   return [...new Set([...clean(next), ...clean(prev)])].slice(0, 200);
